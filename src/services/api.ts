@@ -189,6 +189,24 @@ export const api = {
 
   logout: (token: string) => apiRequest("/logout", { method: "POST", token }),
 
+  registerDeviceToken: (
+  authToken: string,
+  deviceToken: string,
+  platform: "ios" | "android"
+) =>
+  apiRequest("/device-token", {
+    method: "POST",
+    token: authToken,
+    body: { token: deviceToken, platform },
+  }),
+
+unregisterDeviceToken: (authToken: string, deviceToken: string) =>
+  apiRequest("/device-token", {
+    method: "DELETE",
+    token: authToken,
+    body: { token: deviceToken },
+  }),
+
   changePassword: (
     token: string,
     payload: {

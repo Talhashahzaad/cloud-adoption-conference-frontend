@@ -87,12 +87,13 @@ export default function SuperAdminProfileScreen() {
 
   const handleSignOut = async () => {
     try {
-      if (user?.token) await api.logout(user.token);
+      await logout(); // Unregister FCM first
+      if (user?.token) {
+        await api.logout(user.token); // Revoke Sanctum token afterwards
+      }
     } catch (error) {
-      console.error('Logout API call failed:', error);
+      console.error('Logout failed:', error);
     } finally {
-      await logout();
-      router.dismissAll();
       router.replace('/');
     }
   };

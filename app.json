@@ -1,16 +1,23 @@
 {
   "expo": {
     "name": "CloudAdoptionConferenceApp",
-    "slug": "CloudAdoptionConferenceApp",
+    "slug": "cloud-adoption-conference-app",
+    "owner": "cloud-adoption-solutions",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/Logo.png",
+    "icon": "./assets/images/app-icon.png",
     "scheme": "cloudadoptionconferenceapp",
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.lifesciencesdreamin.conference",
-      "icon": "./assets/expo.icon",
-      "googleServicesFile": "./GoogleService-Info.plist"
+      "googleServicesFile": "./GoogleService-Info.plist",
+      "entitlements": {
+        "aps-environment": "production"
+      },
+      "infoPlist": {
+        "UIBackgroundModes": ["remote-notification"],
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "com.lifesciencesdreamin.conference",
@@ -18,9 +25,9 @@
       "predictiveBackGestureEnabled": false,
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/images/Container.png",
-        "backgroundImage": "./assets/images/Container.png",
-        "monochromeImage": "./assets/images/Container.png"
+        "foregroundImage": "./assets/images/android-icon.png",
+        "backgroundImage": "./assets/images/android-icon.png",
+        "monochromeImage": "./assets/images/android-icon.png"
       }
     },
     "web": {
@@ -32,18 +39,35 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/images/Logo White.png",
+          "image": "assets/images/Logo White.png",
           "imageWidth": 88
         }
       ],
       "@react-native-community/datetimepicker",
       "expo-sharing",
       "expo-image",
-      "expo-notifications"
+      "expo-notifications",
+      "@react-native-firebase/app",
+      "@react-native-firebase/messaging",
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "useFrameworks": "dynamic"
+          }
+        }
+      ],
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "d3c23a1c-1856-49cd-ba1d-560146fc6d4d"
+      }
     }
   }
 }

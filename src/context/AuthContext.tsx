@@ -3,6 +3,11 @@
 import type { ReactNode } from 'react';
 import { createContext, useContext, useEffect, useState } from 'react';
 
+import { Platform } from 'react-native';
+import { api } from '../services/api';
+import { requestFcmPermissionAndGetToken } from '../services/pushNotifications';
+import { subscribeToFcmTokenRefresh } from '../services/pushNotifications';
+
 type User = {
   id?: number;
   name?: string;
@@ -68,13 +73,88 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { ...(data as User), role: roleName };
   };
 
+  // const registerFcmToken = async (authToken: string) => {
+  //   try {
+  //     if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
+
+  //     const deviceToken = await requestFcmPermissionAndGetToken();
+
+  //     if (!deviceToken) return;
+
+  //     await api.registerDeviceToken(
+  //       authToken,
+  //       deviceToken,
+  //       Platform.OS
+  //     );
+
+  //     await AsyncStorage.setItem('fcm_device_token', deviceToken);
+
+  //     console.log('FCM device token registered with backend.');
+  //   } catch (error) {
+  //     console.error('FCM registration failed:', error);
+  //   }
+  // };
+  const registerFcmToken = async (authToken: string) => {
+    try {
+      if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
+
+      const deviceToken = await requestFcmPermissionAndGetToken();
+      if (!deviceToken) return;
+
+      const savedToken = await AsyncStorage.getItem('fcm_device_token');
+      console.log('FCM TOKEN COMPARISON:', {
+        savedTokenExists: !!savedToken,
+        sameToken: savedToken === deviceToken,
+      });
+
+      // Skip registration if this device token is already registered locally.
+      if (savedToken === deviceToken) {
+        console.log('FCM token already registered on this device.');
+        return;
+      }
+
+      await api.registerDeviceToken(authToken, deviceToken, Platform.OS);
+
+      await AsyncStorage.setItem('fcm_device_token', deviceToken);
+      const verifySavedToken = await AsyncStorage.getItem('fcm_device_token');
+
+      console.log('FCM STORAGE SAVE CHECK:', {
+        savedSuccessfully: verifySavedToken === deviceToken,
+      });
+
+      console.log('FCM device token registered with backend.');
+    } catch (error) {
+      console.error('FCM registration failed:', error);
+    }
+  };
+  const unregisterFcmToken = async (authToken: string) => {
+    const deviceToken = await AsyncStorage.getItem('fcm_device_token');
+
+    if (!deviceToken) return;
+
+    try {
+      await api.unregisterDeviceToken(authToken, deviceToken);
+
+      await AsyncStorage.removeItem('fcm_device_token');
+
+      console.log('FCM device token unregistered successfully.');
+    } catch (error) {
+      console.error('FCM unregistration failed:', error);
+    }
+  };
+
   useEffect(() => {
     const restoreUser = async () => {
       try {
         if (AsyncStorage?.getItem) {
           const savedUser = await AsyncStorage.getItem('user');
           if (savedUser) {
-            setUser(normalizeUser(JSON.parse(savedUser)));
+            const restoredUser = normalizeUser(JSON.parse(savedUser));
+            setUser(restoredUser);
+
+            if (restoredUser.token) {
+              void registerFcmToken(restoredUser.token);
+            }
           }
         }
       } catch (error) {
@@ -86,7 +166,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     restoreUser();
   }, []);
+  useEffect(() => {
+    if (Platform.OS !== 'ios' || !user?.token) return;
 
+    const unsubscribe = subscribeToFcmTokenRefresh(async (newToken) => {
+      try {
+        await api.registerDeviceToken(user.token!, newToken, 'ios');
+
+        await AsyncStorage.setItem('fcm_device_token', newToken);
+
+        console.log('Refreshed iOS FCM token registered.');
+      } catch (error) {
+        console.error('FCM token refresh registration failed:', error);
+      }
+    });
+
+    return unsubscribe;
+  }, [user?.token]);
   const login = async (data: User) => {
     const userData = normalizeUser(data);
     try {
@@ -97,21 +193,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       console.error('Failed to save user:', error);
       setUser(userData); // Still set user even if storage fails
+    } if (userData.token) {
+      void registerFcmToken(userData.token);
     }
   };
 
+
+
   const logout = async () => {
+    if (user?.token) {
+      // try {
+      //   await api.me(user.token);
+      //   console.log('AUTH CHECK: token valid before FCM unregister');
+      // } catch (error) {
+      //   console.error('AUTH CHECK FAILED:', error);
+      // }
+
+      await unregisterFcmToken(user.token);
+    }
+
     try {
       if (AsyncStorage?.removeItem) {
         await AsyncStorage.removeItem('user');
       }
-      setUser(null);
     } catch (error) {
       console.error('Failed to logout:', error);
-      setUser(null); // Still logout even if storage fails
+    } finally {
+      setUser(null);
     }
   };
-
   const updateUser = async (updates: Partial<User>) => {
     if (!user) return;
     const updatedUser = normalizeUser({ ...user, ...updates });

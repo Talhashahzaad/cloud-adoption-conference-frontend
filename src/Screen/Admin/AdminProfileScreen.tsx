@@ -5,8 +5,8 @@ import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../context/AuthContext';
 import AdminBottomNav from './AdminBottomNav';
+import { api } from '../../services/api';
 
-const LOGOUT_ENDPOINT = process.env.EXPO_PUBLIC_USER_LOGOUT_URL;
 
 function Row({
   label,
@@ -39,30 +39,17 @@ export default function AdminProfileScreen() {
   const roleLabel = role.replace(/\b\w/g, (letter) => letter.toUpperCase());
 
   const handleSignOut = async () => {
+    const authToken = user?.token;
+
     try {
-      if (LOGOUT_ENDPOINT && user?.email) {
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        };
+      await logout(); // Unregister FCM and clear local session
 
-        // Add authorization header if token is available
-        if (user?.token) {
-          headers.Authorization = `Bearer ${user.token}`;
-        }
-
-        await fetch(LOGOUT_ENDPOINT, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ email: user.email }),
-        });
+      if (authToken) {
+        await api.logout(authToken); // Revoke Sanctum token
       }
     } catch (error) {
-      console.error('Logout API call failed:', error);
+      console.error('Logout failed:', error);
     } finally {
-      // Clear user data regardless of API success
-      await logout();
-      router.dismissAll();
       router.replace('/');
     }
   };

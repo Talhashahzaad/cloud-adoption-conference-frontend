@@ -72,7 +72,10 @@ export default function SuperAdminProfileEditScreen() {
           </View>
 
           <Pressable style={styles.saveChanges}><Text style={styles.saveChangesText}>Save Changes</Text></Pressable>
-          <Pressable accessibilityLabel="Sign out" accessibilityRole="button" onPress={() => { router.dismissAll(); router.replace('/'); }} style={styles.signOut}><Text style={styles.signOutText}>Sign Out</Text></Pressable>
+          <Pressable accessibilityLabel="Sign out" accessibilityRole="button" onPress={() => {
+            // router.dismissAll(); 
+            router.replace('/');
+          }} style={styles.signOut}><Text style={styles.signOutText}>Sign Out</Text></Pressable>
         </ScrollView>
       </SafeAreaView>
     </View>

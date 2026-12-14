@@ -94,7 +94,7 @@ export default function AdminLoginScreen() {
                 <Image
                   accessibilityLabel="Cloud Adoption Conference"
                   contentFit="contain"
-                  source={require('../../../assets/expo.icon/Assets/Logo White.svg')}
+                  source={require('../../../assets/images/Logo White.png')}
                   style={styles.logo}
                 />
                 <Text style={styles.title}>Admin Console</Text>

@@ -428,68 +428,6 @@ export default function AdminEventsScreen() {
     }
   };
 
-  // const downloadTicketTemplate = async () => {
-  //   const endpoint = process.env.EXPO_PUBLIC_ADMIN_TICKET_TEMPLATE_URL || '/admin/tickets/template';
-  //   const localTemplate = 'ticket_reference,ticket_holder_name,ticket_holder_email,ticket_source\nTICKET-001,Example Attendee,attendee@example.com,Eventbrite\n';
-  //   if (!user?.token) {
-  //     notify('Authentication Required', 'Please sign in again to download the template.');
-  //     return;
-  //   }
-  //   try {
-  //     if (Platform.OS === 'web') {
-  //       const response = await fetch(endpoint, { headers: { Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, text/csv', Authorization: `Bearer ${user.token}` } });
-  //       const isFallback = response.status === 404;
-  //       const blob = isFallback
-  //         ? new Blob([localTemplate], { type: 'text/csv;charset=utf-8;' })
-  //         : response.ok
-  //           ? await response.blob()
-  //           : null;
-  //       if (!blob) throw new Error(`Template download failed (${response.status})`);
-  //       const url = window.URL.createObjectURL(blob);
-  //       const link = document.createElement('a');
-  //       link.href = url;
-  //       link.download = isFallback ? 'ticket-import-template.csv' : 'ticket-import-template.xlsx';
-  //       document.body.appendChild(link);
-  //       link.click();
-  //       document.body.removeChild(link);
-  //       window.URL.revokeObjectURL(url);
-  //       notify('Success', 'Ticket template downloaded.');
-  //       return;
-  //     }
-
-  //     const FileSystem = await import('expo-file-system/legacy');
-  //     const Sharing = await import('expo-sharing');
-  //     const xlsxUri = `${FileSystem.cacheDirectory}ticket-import-template.xlsx`;
-  //     const csvUri = `${FileSystem.cacheDirectory}ticket-import-template.csv`;
-  //     let fileUri = xlsxUri;
-  //     let mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-  //     let uti = 'org.openxmlformats.spreadsheetml.sheet';
-  //     try {
-  //       const result = await FileSystem.downloadAsync(endpoint, xlsxUri, { headers: { Authorization: `Bearer ${user.token}` } });
-  //       if (result.status >= 400) {
-  //         fileUri = csvUri;
-  //         mimeType = 'text/csv';
-  //         uti = 'public.comma-separated-values-text';
-  //         await FileSystem.writeAsStringAsync(fileUri, localTemplate, { encoding: 'utf8' });
-  //       }
-  //     } catch {
-  //       // The template endpoint is optional; keep the tool usable with the built-in CSV template.
-  //       fileUri = csvUri;
-  //       mimeType = 'text/csv';
-  //       uti = 'public.comma-separated-values-text';
-  //       await FileSystem.writeAsStringAsync(fileUri, localTemplate, { encoding: 'utf8' });
-  //     }
-  //     if (await Sharing.isAvailableAsync()) {
-  //       await Sharing.shareAsync(fileUri, { mimeType, dialogTitle: 'Download Ticket Template', UTI: uti });
-  //     } else {
-  //       notify('Template Ready', `File saved at:\n${fileUri}`);
-  //     }
-  //   } catch (error) {
-  //     notify('Download Failed', error instanceof Error ? error.message : 'Unable to download ticket template.');
-  //   }
-  // };
-
-
 
   const downloadTicketTemplate = async () => {
     const endpoint =
