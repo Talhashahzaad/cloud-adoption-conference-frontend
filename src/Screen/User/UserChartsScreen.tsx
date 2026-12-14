@@ -1,40 +1,139 @@
-import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { SymbolView } from 'expo-symbols';
-import { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+
+import AttendeeTabBar from '../../components/AttendeeTabBar';
+import StateView from '../../components/ui/StateView';
 import { useAuth } from '../../context/AuthContext';
+import { useApiData } from '../../hooks/useApiData';
 import { api, type Infographics } from '../../services/api';
-const CHART_COLORS = ['#7C3AED', '#0D9AAF', '#EF3150', '#F28B00', '#00A878', '#8B55ED', '#E7314C', '#708099'];
+import { colors, elevation, layout, radius, spacing, typography } from '../../theme/tokens';
 
-export default function UserChartsScreen() {
-  const router = useRouter();
-  const { user } = useAuth();
-  const [info, setInfo] = useState<Infographics | null>(null);
-  const [fetchError, setFetchError] = useState('');
+const CHART_COLORS = ['#7C3AED', '#0B7285', '#C4232F', '#B54708', '#067647', '#8B55ED', '#1D4ED8', '#4B5568'];
 
-  useEffect(() => {
-    if (!user?.token) return;
-    api
-      .infographics(user.token)
-      .then((res) => { setInfo(res.data || null); setFetchError(''); })
-      .catch((e) => setFetchError(e instanceof Error ? e.message : 'Failed to load infographics.'));
-  }, [user?.token]);
+type Bar = { name: string; total: number };
 
-  const states = useMemo(() => {
-    const rows = info?.geographic_distribution || [];
-    return rows.map((row, i) => [row.city || 'Unknown', row.total, CHART_COLORS[i % CHART_COLORS.length]] as const);
-  }, [info]);
-  const maxState = states.length ? Math.max(...states.map(([, count]) => Number(count))) : 1;
-
-  const interests = useMemo(() => {
-    const rows = info?.area_of_interest_breakdown || [];
-    return rows.map((row, i) => [row.area_of_interest || 'Other', row.total, CHART_COLORS[i % CHART_COLORS.length]] as const);
-  }, [info]);
-
-  const total = info?.total_attendees ?? null;
-
-  return <View style={s.screen}><StatusBar style="dark" /><SafeAreaView style={s.safe}><ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false}><Text style={s.title}>Infographics</Text><Text style={s.sub}>Conference attendance data</Text><View style={s.hero}><Text style={s.heroLabel}>Total Attendees</Text><Text style={s.big}>{total !== null ? total : '—'}</Text><Text style={s.heroSub}>{user?.conference_title || 'My Conference'}</Text><View style={s.heroLine} /><View style={s.metricRow}><View><Text style={s.metric}>{total !== null ? total : '—'}</Text><Text style={s.metricLabel}>Approved</Text></View><View><Text style={s.metric}>{states.length || '—'}</Text><Text style={s.metricLabel}>Cities</Text></View><View><Text style={s.metric}>{interests.length || '—'}</Text><Text style={s.metricLabel}>Interests</Text></View></View></View><View style={s.card}><Text style={s.cardTitle}>Geographic Distribution</Text><Text style={s.cardSub}>Attendees by city</Text>{fetchError ? <Text style={{ marginTop: 8, fontSize: 10, color: '#D92D3A' }}>{fetchError}</Text> : null}{!states.length && !fetchError ? <Text style={{ marginTop: 8, fontSize: 10, color: '#718098' }}>No data yet</Text> : null}{states.map(([name, count, color]) => <View key={name as string} style={s.barRow}><View style={s.barLabels}><Text style={s.barName}>{name}</Text><Text style={s.barCount}>{count}</Text></View><View style={s.track}><View style={[s.bar, { width: `${Number(count) / maxState * 100}%`, backgroundColor: color as string }]} /></View></View>)}</View><View style={[s.card, s.interestCard]}><Text style={s.cardTitle}>Area of Interest</Text><Text style={s.cardSub}>Attendees by selected topic</Text>{!interests.length ? <Text style={{ marginTop: 8, fontSize: 10, color: '#718098' }}>No data yet</Text> : null}<View style={s.interestContent}><View style={s.donut}><View style={s.donutHole} /></View><View style={s.legend}>{interests.map(([name, count, color]) => <View key={name as string} style={s.legendRow}><View style={[s.dot, { backgroundColor: color as string }]} /><Text style={s.legendName}>{name}</Text><Text style={s.legendValue}>{count}</Text></View>)}</View></View></View></ScrollView><View style={s.tabs}><Pressable onPress={() => router.replace('/dashboard')} style={s.tab}><SymbolView name={{ ios: 'house', android: 'home', web: 'home' }} size={18} tintColor="#64748B" /><Text style={s.tabText}>Home</Text></Pressable><Pressable onPress={() => router.replace('/agenda')} style={s.tab}><SymbolView name={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }} size={18} tintColor="#64748B" /><Text style={s.tabText}>Agenda</Text></Pressable><View style={s.active}><SymbolView name={{ ios: 'chart.bar', android: 'bar_chart', web: 'bar_chart' }} size={18} tintColor="#7B3FF0" /><Text style={s.activeText}>Charts</Text></View><Pressable onPress={() => router.replace('/people')} style={s.tab}><SymbolView name={{ ios: 'person.2', android: 'group', web: 'group' }} size={18} tintColor="#64748B" /><Text style={s.tabText}>People</Text></Pressable><Pressable onPress={() => router.replace('/saved')} style={s.tab}><SymbolView name={{ ios: 'bookmark', android: 'bookmark', web: 'bookmark' }} size={18} tintColor="#64748B" /><Text style={s.tabText}>Saved</Text></Pressable><Pressable onPress={() => router.replace('/profile')} style={s.tab}><SymbolView name={{ ios: 'person', android: 'person', web: 'person' }} size={18} tintColor="#64748B" /><Text style={s.tabText}>Profile</Text></Pressable></View></SafeAreaView></View>
+function BarList({ title, subtitle, bars }: { title: string; subtitle: string; bars: Bar[] }) {
+  const max = bars.reduce((highest, bar) => Math.max(highest, bar.total), 0) || 1;
+  return (
+    <View style={styles.card}>
+      <Text accessibilityRole="header" style={styles.cardTitle}>
+        {title}
+      </Text>
+      <Text style={styles.cardSub}>{subtitle}</Text>
+      {bars.length === 0 ? <Text style={styles.noData}>No data yet.</Text> : null}
+      {bars.map((bar, index) => (
+        // Each bar is read as "label: value"; the number is printed, so meaning never relies on colour.
+        <View key={`${bar.name}-${index}`} accessibilityLabel={`${bar.name}: ${bar.total}`} accessible style={styles.barRow}>
+          <View style={styles.barLabels}>
+            <Text numberOfLines={2} style={styles.barName}>
+              {bar.name}
+            </Text>
+            <Text style={styles.barCount}>{bar.total}</Text>
+          </View>
+          <View style={styles.track}>
+            <View
+              style={[
+                styles.bar,
+                { width: `${Math.max(2, (bar.total / max) * 100)}%`, backgroundColor: CHART_COLORS[index % CHART_COLORS.length] },
+              ]}
+            />
+          </View>
+        </View>
+      ))}
+    </View>
+  );
 }
-const s = StyleSheet.create({ screen: { flex: 1, backgroundColor: '#F7F8FC' }, safe: { flex: 1 }, content: { padding: 13, paddingBottom: 82 }, title: { fontSize: 25, fontWeight: '800', color: '#1D2639' }, sub: { color: '#708098', fontSize: 11, marginTop: 3 }, hero: { marginTop: 12, borderRadius: 14, padding: 14, backgroundColor: '#7437EC' }, heroLabel: { color: '#D9C8FF', fontSize: 9, textTransform: 'uppercase', fontWeight: '800', letterSpacing: 1 }, big: { color: '#FFF', fontSize: 38, fontWeight: '800', marginTop: 3 }, heroSub: { color: '#FFF', fontSize: 10 }, heroLine: { height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(255,255,255,.25)', marginTop: 14 }, metricRow: { flexDirection: 'row', gap: 31, marginTop: 12 }, metric: { color: '#FFF', fontSize: 16, fontWeight: '800' }, metricLabel: { color: '#E4D9FF', fontSize: 8, marginTop: 2 }, card: { marginTop: 14, padding: 12, borderRadius: 13, backgroundColor: '#FFF', shadowColor: '#34425D', shadowOpacity: .07, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 2 }, cardTitle: { color: '#283249', fontSize: 12, fontWeight: '800' }, cardSub: { color: '#708098', fontSize: 9, marginTop: 4 }, barRow: { marginTop: 10 }, barLabels: { flexDirection: 'row', justifyContent: 'space-between' }, barName: { fontSize: 9, fontWeight: '800', color: '#303A50' }, barCount: { fontSize: 8, color: '#60718A' }, track: { height: 5, borderRadius: 3, backgroundColor: '#ECEDF1', marginTop: 4 }, bar: { height: '100%', borderRadius: 3 }, interestCard: { backgroundColor: '#FBF9FF' }, interestContent: { marginTop: 13, flexDirection: 'row', alignItems: 'center' }, donut: { height: 95, width: 95, borderRadius: 48, borderWidth: 17, borderColor: '#7C3AED', borderTopColor: '#E7314C', borderLeftColor: '#00A878', borderBottomColor: '#F28B00', alignItems: 'center', justifyContent: 'center' }, donutHole: { height: 52, width: 52, borderRadius: 26, backgroundColor: '#FBF9FF' }, legend: { flex: 1, marginLeft: 13, gap: 5 }, legendRow: { flexDirection: 'row', alignItems: 'center' }, dot: { width: 7, height: 7, borderRadius: 4 }, legendName: { flex: 1, marginLeft: 6, fontSize: 9, color: '#3C465A' }, legendValue: { fontSize: 9, fontWeight: '800', color: '#2D364B' }, chart: { height: 112, marginTop: 10, justifyContent: 'flex-end' }, chartLine: { position: 'absolute', left: 17, right: 12, bottom: 20, height: 1, backgroundColor: '#99A4B3' }, points: { height: 90, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', paddingHorizontal: 20 }, pointColumn: { width: 1, backgroundColor: '#7C3AED', justifyContent: 'flex-start', alignItems: 'center' }, point: { position: 'absolute', top: -4, height: 8, width: 8, borderRadius: 4, backgroundColor: '#7C3AED' }, months: { flexDirection: 'row', justifyContent: 'space-between', paddingLeft: 16, fontSize: 6 }, tabs: { height: 67, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#E3E8F0', backgroundColor: '#FFF' }, tab: { flex: 1, alignItems: 'center', gap: 3 }, active: { flex: 1, alignItems: 'center', gap: 3 }, tabText: { fontSize: 8, color: '#64748B', fontWeight: '600' }, activeText: { fontSize: 8, color: '#7B3FF0', fontWeight: '800' } });
+
+/** Infographics. The route is /charts; the tab, title and home card all use the name "Infographics" (UAT TC-26). */
+export default function UserChartsScreen() {
+  const { user } = useAuth();
+  const token = user?.token;
+
+  const { data, loading, refreshing, error, reload, refresh } = useApiData<Infographics | null>(
+    token ? async () => (await api.infographics(token)).data ?? null : null,
+    [token],
+  );
+
+  const cities: Bar[] = (data?.geographic_distribution ?? []).map((row) => ({ name: row.city || 'Unknown', total: Number(row.total) || 0 }));
+  const interests: Bar[] = (data?.area_of_interest_breakdown ?? []).map((row) => ({
+    name: row.area_of_interest || 'Not specified',
+    total: Number(row.total) || 0,
+  }));
+
+  return (
+    <View style={styles.screen}>
+      <StatusBar style="dark" />
+      <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
+        <ScrollView
+          contentContainerStyle={styles.content}
+          refreshControl={<RefreshControl colors={[colors.primary]} onRefresh={() => void refresh()} refreshing={refreshing} tintColor={colors.primary} />}
+          showsVerticalScrollIndicator={false}
+        >
+          <Text accessibilityRole="header" style={styles.title}>
+            Infographics
+          </Text>
+          <Text style={styles.sub}>Conference attendance data</Text>
+
+          {loading && !data ? (
+            <StateView kind="loading" message="Loading infographics…" />
+          ) : error && !data ? (
+            <StateView kind="error" message={error} onRetry={() => void reload()} />
+          ) : !data ? (
+            <StateView kind="empty" title="No data yet" message="Attendance figures appear once attendees are approved." />
+          ) : (
+            <>
+              <View style={styles.hero}>
+                <Text style={styles.heroLabel}>APPROVED ATTENDEES</Text>
+                <Text style={styles.big}>{data.total_attendees}</Text>
+                <Text numberOfLines={2} style={styles.heroSub}>
+                  {user?.conference_title || 'My Conference'}
+                </Text>
+                <View style={styles.heroLine} />
+                <View style={styles.metricRow}>
+                  <View>
+                    <Text style={styles.metric}>{cities.length}</Text>
+                    <Text style={styles.metricLabel}>Cities</Text>
+                  </View>
+                  <View>
+                    <Text style={styles.metric}>{interests.length}</Text>
+                    <Text style={styles.metricLabel}>Interests</Text>
+                  </View>
+                </View>
+              </View>
+              <BarList bars={cities} subtitle="Attendees by city" title="Geographic Distribution" />
+              <BarList bars={interests} subtitle="Attendees by stated interest" title="Areas of Interest" />
+            </>
+          )}
+        </ScrollView>
+        <AttendeeTabBar />
+      </SafeAreaView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.background },
+  flex: { flex: 1 },
+  content: { padding: layout.screenPadding, paddingBottom: spacing.xxxl, width: '100%', maxWidth: layout.maxContentWidth, alignSelf: 'center' },
+  title: { ...typography.screenTitle },
+  sub: { ...typography.secondary, marginTop: 2, marginBottom: spacing.lg },
+  hero: { borderRadius: radius.lg, padding: spacing.lg, backgroundColor: '#6D36E8' },
+  heroLabel: { color: '#E4D9FF', fontSize: 12, lineHeight: 16, fontWeight: '700', letterSpacing: 0.8 },
+  big: { color: colors.onPrimary, fontSize: 40, lineHeight: 48, fontWeight: '800', marginTop: spacing.xs },
+  heroSub: { color: colors.onPrimary, fontSize: 14, lineHeight: 20 },
+  heroLine: { height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(255,255,255,0.35)', marginVertical: spacing.md },
+  metricRow: { flexDirection: 'row', gap: spacing.xxxl },
+  metric: { color: colors.onPrimary, fontSize: 20, lineHeight: 26, fontWeight: '800' },
+  metricLabel: { color: '#EDE7FF', fontSize: 12, lineHeight: 16, marginTop: 2 },
+  card: { marginTop: spacing.lg, padding: spacing.lg, borderRadius: radius.lg, backgroundColor: colors.surface, ...elevation.card },
+  cardTitle: { ...typography.sectionTitle, fontSize: 17 },
+  cardSub: { ...typography.secondary, marginTop: 2 },
+  noData: { ...typography.secondary, marginTop: spacing.md },
+  barRow: { marginTop: spacing.md },
+  barLabels: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', gap: spacing.md, marginBottom: spacing.xs },
+  barName: { ...typography.body, flex: 1 },
+  barCount: { ...typography.bodyStrong },
+  track: { height: 8, borderRadius: radius.pill, backgroundColor: colors.divider, overflow: 'hidden' },
+  bar: { height: 8, borderRadius: radius.pill },
+});

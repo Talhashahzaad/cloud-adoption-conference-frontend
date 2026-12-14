@@ -1,66 +1,53 @@
-const BASE_URL =
-  process.env.EXPO_PUBLIC_API_URL || "https://api.lifesciencesdreamin.com/api";
+import { request, requestBytes, UPLOAD_TIMEOUT_MS, type ApiResponse, type RequestOptions } from './http';
+import { appendFilePart, type UploadFile } from './multipart';
 
-type ApiOptions = {
-  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-  token?: string;
-  body?: Record<string, unknown>;
-};
+export { ApiError, errorMessage, isApiError } from './http';
+export type { ApiResponse } from './http';
+export type { UploadFile } from './multipart';
 
-export type ApiResponse<T = any> = {
-  success?: boolean;
-  message?: string;
-  data?: T;
-  meta?: {
-    current_page?: number;
-    last_page?: number;
-    per_page?: number;
-    total?: number;
-  };
-  errors?: Record<string, string[]>;
-};
-
-export async function apiRequest<T = any>(
+/**
+ * Backwards-compatible entry point used by screens that call an endpoint directly.
+ * All requests share one base URL, one error model and one timeout policy.
+ */
+export function apiRequest<T = unknown>(
   path: string,
-  options: ApiOptions = {},
+  options: Pick<RequestOptions, 'method' | 'token' | 'body' | 'signal'> = {},
 ): Promise<ApiResponse<T>> {
-  const { method = "GET", token, body } = options;
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-  };
-  if (token) headers.Authorization = `Bearer ${token}`;
-
-  const requestUrl = path.startsWith("http") ? path : `${BASE_URL}${path}`;
-  const response = await fetch(requestUrl, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-
-  const text = await response.text();
-  let data: ApiResponse<T> = {};
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    // non-JSON response
-  }
-
-  if (!response.ok || data.success === false) {
-    const firstValidationError =
-      data.errors && Object.values(data.errors)[0]?.[0];
-    throw new Error(
-      data.message ||
-        firstValidationError ||
-        `Request failed (${response.status})`,
-    );
-  }
-
-  return data;
+  return request<T>(path, options);
 }
 
-/* ---------- Typed helpers per endpoint ---------- */
+/* ---------- Resource types (mirroring the Laravel API resources) ---------- */
+
+export type ApiRole = { id?: number; name?: string };
+
+export type ApiRegistrationSummary = {
+  id?: number;
+  conference_id?: number;
+  ticket_reference?: string;
+  approval_status?: string;
+  conference?: { id?: number; title?: string } | null;
+};
+
+/** UserResource: login, GET /me, PUT /profile. */
+export type ApiUser = {
+  id?: number;
+  name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  company_name?: string | null;
+  designation?: string | null;
+  city?: string | null;
+  state?: string | null;
+  area_of_interest?: string | null;
+  linkedin_url?: string | null;
+  remarks?: string | null;
+  /** Present for attendees only: absolute URL, or null when no photo exists. */
+  photo_url?: string | null;
+  status?: string;
+  email_verified_at?: string | null;
+  role?: ApiRole | string | null;
+  registrations?: ApiRegistrationSummary[];
+};
 
 export type ConferenceInfo = {
   id: number;
@@ -88,19 +75,22 @@ export type AgendaItem = {
   room: string;
 };
 
+/** AttendeeResource: /my-conference/attendees and admin attendee routes. */
 export type Attendee = {
   registration_id: number;
   approval_status: string;
   ticket_reference?: string;
   user: {
     id?: number;
-    name?: string;
-    email?: string;
-    phone?: string;
-    company_name?: string;
-    designation?: string;
-    city?: string;
-    state?: string;
+    name?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    company_name?: string | null;
+    designation?: string | null;
+    city?: string | null;
+    state?: string | null;
+    linkedin_url?: string | null;
+    photo_url?: string | null;
   };
   conference?: { id?: number; title?: string };
 };
@@ -108,12 +98,18 @@ export type Attendee = {
 export type BookmarkItem = {
   id: number;
   attendee: {
-    id: number; // registration id (use for DELETE /bookmarks/{id})
-    name?: string;
-    email?: string;
-    company_name?: string;
-    designation?: string;
-    linkedin_url?: string;
+    /** Registration id: use for /bookmarks/{id} and attendee photo routes. */
+    id: number;
+    name?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    company_name?: string | null;
+    designation?: string | null;
+    city?: string | null;
+    state?: string | null;
+    area_of_interest?: string | null;
+    linkedin_url?: string | null;
+    photo_url?: string | null;
   };
   conference?: { id?: number; title?: string };
 };
@@ -128,127 +124,183 @@ export type Infographics = {
   }[];
 };
 
+export type RegistrationPayload = {
+  ticket_reference: string;
+  name: string;
+  company_name: string;
+  designation: string;
+  city: string;
+  state: string;
+  phone: string;
+  email: string;
+  password: string;
+  password_confirmation: string;
+  area_of_interest?: string;
+  linkedin_url?: string;
+  remarks?: string;
+};
+
+/**
+ * PUT /profile. The six required keys are always sent. For the optional keys the API
+ * distinguishes "omitted" (keep the stored value) from `null` (clear it), so they stay optional here.
+ */
+export type ProfilePayload = {
+  name: string;
+  phone: string;
+  company_name: string;
+  designation: string;
+  city: string;
+  state: string;
+  area_of_interest?: string | null;
+  linkedin_url?: string | null;
+  remarks?: string | null;
+};
+
+export type ChangePasswordPayload = {
+  current_password: string;
+  password: string;
+  password_confirmation: string;
+};
+
+const REQUIRED_PROFILE_FIELDS = ['name', 'phone', 'company_name', 'designation', 'city', 'state'] as const;
+const OPTIONAL_PROFILE_FIELDS = ['area_of_interest', 'linkedin_url', 'remarks'] as const;
+
+/** Builds the multipart body for a profile update that carries a photo. Exported for tests. */
+export function buildProfileForm(payload: ProfilePayload, photo: UploadFile): FormData {
+  const form = new FormData();
+  // Laravel only parses multipart bodies on POST, so the documented method override is used.
+  form.append('_method', 'PUT');
+  for (const field of REQUIRED_PROFILE_FIELDS) form.append(field, payload[field]);
+  for (const field of OPTIONAL_PROFILE_FIELDS) {
+    const value = payload[field];
+    // Multipart cannot express null. Omitted keeps the value; an empty string clears it
+    // (Laravel converts empty strings to null, which the endpoint stores as cleared).
+    if (value === undefined) continue;
+    form.append(field, value ?? '');
+  }
+  appendFilePart(form, 'photo', photo);
+  return form;
+}
+
+/**
+ * Reads every page of a paginated list. Lists were previously fetched as a single page of 100
+ * (tickets: 20), silently hiding anything beyond it.
+ */
+export async function fetchAllPages<T>(
+  fetchPage: (page: number) => Promise<ApiResponse<T[]>>,
+  maxPages = 50,
+): Promise<{ items: T[]; total: number }> {
+  const items: T[] = [];
+  let total = 0;
+  for (let page = 1; page <= maxPages; page += 1) {
+    const response = await fetchPage(page);
+    const rows = Array.isArray(response.data) ? response.data : [];
+    items.push(...rows);
+    total = response.meta?.total ?? items.length;
+    const lastPage = response.meta?.last_page ?? 1;
+    if (page >= lastPage || rows.length === 0) break;
+  }
+  return { items, total: Math.max(total, items.length) };
+}
+
 export const api = {
   login: (email: string, password: string) =>
-    apiRequest<{ token: string; user: any }>("/login", {
-      method: "POST",
+    request<{ token: string; user: ApiUser }>('/login', {
+      method: 'POST',
       body: { email, password },
     }),
 
-  me: (token: string) => apiRequest<any>("/me", { token }),
+  /** Session probe. `notifyUnauthorized: false` lets the auth provider decide what a 401 means. */
+  me: (token: string, options: { silent?: boolean; signal?: AbortSignal } = {}) =>
+    request<ApiUser>('/me', { token, signal: options.signal, notifyUnauthorized: !options.silent }),
 
-  /** Request a password-reset email. Used by the forgot-password form and the resend button. */
-  forgotPassword: (email: string) => {
-    const endpoint = process.env.EXPO_PUBLIC_FORGOT_PASSWORD_URL;
-    if (!endpoint) {
-      return Promise.reject(
-        new Error(
-          "Password reset service is not configured. Please contact support.",
-        ),
-      );
-    }
-    return apiRequest(endpoint, { method: "POST", body: { email } });
-  },
+  register: (payload: RegistrationPayload) =>
+    request('/register', { method: 'POST', body: payload }),
 
-  /**
-   * Re-send the account verification email for an unverified user.
-   * Requires EXPO_PUBLIC_RESEND_VERIFICATION_URL — the backend must expose a
-   * public route that accepts { email } (the user has no token yet).
-   */
-  resendVerification: (email: string) => {
-    const endpoint = process.env.EXPO_PUBLIC_RESEND_VERIFICATION_URL;
-    if (!endpoint) {
-      return Promise.reject(
-        new Error(
-          "Resending verification emails is not configured yet. Please contact support.",
-        ),
-      );
-    }
-    return apiRequest(endpoint, { method: "POST", body: { email } });
-  },
+  /** Request a password-reset email. */
+  forgotPassword: (email: string) =>
+    request('/forgot-password', { method: 'POST', body: { email } }),
 
-  updateProfile: (
-    token: string,
-    payload: {
-      name: string;
-      phone: string;
-      email?: string;
-      company_name: string;
-      designation: string;
-      city: string;
-      state: string;
-      area_of_interest: string;
-      linkedin_url: string;
-    },
-  ) =>
-    apiRequest<any>(process.env.EXPO_PUBLIC_USER_PROFILE_URL || "/profile", {
-      method: "PUT",
+  /** Public resend. The API answers generically whether or not the account exists. */
+  resendVerification: (email: string) =>
+    request('/resend-verification', { method: 'POST', body: { email } }),
+
+  updateProfile: (token: string, payload: ProfilePayload) =>
+    request<ApiUser>('/profile', { method: 'PUT', token, body: payload }),
+
+  updateProfileWithPhoto: (token: string, payload: ProfilePayload, photo: UploadFile) =>
+    request<ApiUser>('/profile', {
+      method: 'POST',
       token,
-      body: payload,
+      form: buildProfileForm(payload, photo),
+      timeoutMs: UPLOAD_TIMEOUT_MS,
     }),
 
-  logout: (token: string) => apiRequest("/logout", { method: "POST", token }),
+  removeProfilePhoto: async (token: string) => {
+    const response = await request<{ photo_url: null }>('/profile/photo', { method: 'DELETE', token });
+    if (response.success !== true || response.data?.photo_url !== null) {
+      throw new Error('Photo removal could not be confirmed.');
+    }
+    return response.data;
+  },
 
-  registerDeviceToken: (
-  authToken: string,
-  deviceToken: string,
-  platform: "ios" | "android"
-) =>
-  apiRequest("/device-token", {
-    method: "POST",
-    token: authToken,
-    body: { token: deviceToken, platform },
-  }),
+  logout: (token: string) =>
+    request('/logout', { method: 'POST', token, timeoutMs: 8000, notifyUnauthorized: false }),
 
-unregisterDeviceToken: (authToken: string, deviceToken: string) =>
-  apiRequest("/device-token", {
-    method: "DELETE",
-    token: authToken,
-    body: { token: deviceToken },
-  }),
+  /** Attendee self-service soft deletion. */
+  deleteAccount: (token: string, currentPassword: string) =>
+    request('/me', {
+      method: 'DELETE',
+      token,
+      body: { current_password: currentPassword },
+      notifyUnauthorized: false,
+    }),
 
-  changePassword: (
-    token: string,
-    payload: {
-      current_password: string;
-      password: string;
-      password_confirmation: string;
-    },
-  ) =>
-    apiRequest(
-      process.env.EXPO_PUBLIC_CHANGE_PASSWORD_URL || "/change-password",
-      {
-        method: "PUT",
-        token,
-        body: payload,
-      },
-    ),
+  registerDeviceToken: (authToken: string, deviceToken: string, platform: 'ios' | 'android') =>
+    request('/device-token', {
+      method: 'POST',
+      token: authToken,
+      body: { token: deviceToken, platform },
+      notifyUnauthorized: false,
+    }),
+
+  unregisterDeviceToken: (authToken: string, deviceToken: string) =>
+    request('/device-token', {
+      method: 'DELETE',
+      token: authToken,
+      body: { token: deviceToken },
+      timeoutMs: 8000,
+      notifyUnauthorized: false,
+    }),
+
+  changePassword: (token: string, payload: ChangePasswordPayload) =>
+    request('/change-password', { method: 'PUT', token, body: payload }),
 
   conference: (id: number, token?: string) =>
-    apiRequest<ConferenceInfo>(`/conferences/${id}`, { token }),
+    request<ConferenceInfo>(`/conferences/${id}`, { token }),
+
+  publicConferences: () => request<ConferenceInfo[]>('/conferences'),
 
   myAgenda: (token: string) =>
-    apiRequest<AgendaItem[]>("/my-conference/agenda", { token }),
+    request<AgendaItem[]>('/my-conference/agenda', { token }),
 
-  myAttendees: (token: string, search = "", perPage = 100) =>
-    apiRequest<Attendee[]>(
-      `/my-conference/attendees?per_page=${perPage}${
-        search ? `&search=${encodeURIComponent(search)}` : ""
-      }`,
-      { token },
-    ),
+  myAttendees: (token: string, page = 1, perPage = 100) =>
+    request<Attendee[]>(`/my-conference/attendees?per_page=${perPage}&page=${page}`, { token }),
+
+  myAttendee: (token: string, registrationId: number) =>
+    request<Attendee>(`/my-conference/attendees/${registrationId}`, { token }),
 
   infographics: (token: string) =>
-    apiRequest<Infographics>("/infographics", { token }),
+    request<Infographics>('/infographics', { token }),
 
   bookmarks: (token: string) =>
-    apiRequest<BookmarkItem[]>("/bookmarks", { token }),
+    request<BookmarkItem[]>('/bookmarks', { token }),
 
   addBookmark: (token: string, registrationId: number) =>
-    apiRequest(`/bookmarks/${registrationId}`, { method: "POST", token }),
+    request(`/bookmarks/${registrationId}`, { method: 'POST', token }),
 
   removeBookmark: (token: string, registrationId: number) =>
-    apiRequest(`/bookmarks/${registrationId}`, { method: "DELETE", token }),
+    request(`/bookmarks/${registrationId}`, { method: 'DELETE', token }),
 };
 
 /* ---------- Admin: Conference Management ---------- */
@@ -263,7 +315,7 @@ export type ConferencePayload = {
   active_start_date: string; // YYYY-MM-DD
   active_end_date: string; // YYYY-MM-DD
   google_map_url: string;
-  status: "active" | "inactive";
+  status: 'active' | 'inactive';
 };
 
 export type Ticket = {
@@ -276,109 +328,57 @@ export type Ticket = {
   status: string;
 };
 
-export const adminApi = {
-  conferenceAttendees: (token: string) => {
-    const endpoint = process.env.EXPO_PUBLIC_ADMIN_CONFERENCE_ATTENDEES_URL;
-    if (!endpoint) {
-      return Promise.reject(
-        new Error("Conference attendees endpoint is not configured."),
-      );
-    }
-    return apiRequest<unknown[]>(endpoint, { token });
-  },
+/** Documented server-side limit for ticket spreadsheets (10 MiB). */
+export const TICKET_IMPORT_MAX_BYTES = 10 * 1024 * 1024;
+export const TICKET_IMPORT_EXTENSIONS = ['xlsx', 'xls', 'csv'] as const;
+export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-  conferences: (token: string, search = "") =>
-    apiRequest<ConferenceInfo[]>(
-      `/admin/conferences?per_page=100${search ? `&search=${encodeURIComponent(search)}` : ""}`,
-      { token },
-    ),
+/** Builds the multipart body for POST /admin/tickets/import. Exported for tests. */
+export function buildTicketImportForm(conferenceId: number, file: UploadFile): FormData {
+  const form = new FormData();
+  form.append('conference_id', String(conferenceId));
+  appendFilePart(form, 'file', file);
+  return form;
+}
+
+export const adminApi = {
+  dashboard: (token: string) => request<Record<string, unknown>>('/admin/dashboard', { token }),
+
+  conferenceAttendees: (token: string, conferenceId: number, page = 1, perPage = 100) =>
+    request<Attendee[]>(`/admin/conferences/${conferenceId}/attendees?per_page=${perPage}&page=${page}`, { token }),
+
+  conferences: (token: string, page = 1) =>
+    request<ConferenceInfo[]>(`/admin/conferences?per_page=100&page=${page}`, { token }),
 
   createConference: (token: string, payload: ConferencePayload) =>
-    apiRequest<ConferenceInfo>("/admin/conferences", {
-      method: "POST",
-      token,
-      body: payload,
-    }),
+    request<ConferenceInfo>('/admin/conferences', { method: 'POST', token, body: payload }),
 
   updateConference: (token: string, id: number, payload: ConferencePayload) =>
-    apiRequest<ConferenceInfo>(`/admin/conferences/${id}`, {
-      method: "PUT",
-      token,
-      body: payload,
-    }),
+    request<ConferenceInfo>(`/admin/conferences/${id}`, { method: 'PUT', token, body: payload }),
 
   deleteConference: (token: string, id: number) =>
-    apiRequest(`/admin/conferences/${id}`, { method: "DELETE", token }),
+    request(`/admin/conferences/${id}`, { method: 'DELETE', token }),
 
-  updateConferenceStatus: (
-    token: string,
-    id: number,
-    status: "active" | "inactive",
-  ) =>
-    apiRequest(`/admin/conferences/${id}/status`, {
-      method: "PATCH",
+  updateConferenceStatus: (token: string, id: number, status: 'active' | 'inactive') =>
+    request(`/admin/conferences/${id}/status`, { method: 'PATCH', token, body: { status } }),
+
+  /** The API returns tickets 20 per page; use fetchAllPages to read a whole conference. */
+  tickets: (token: string, conferenceId: number, page = 1) =>
+    request<Ticket[]>(`/admin/tickets?conference_id=${conferenceId}&page=${page}`, { token }),
+
+  importTickets: (token: string, conferenceId: number, file: UploadFile) =>
+    request('/admin/tickets/import', {
+      method: 'POST',
       token,
-      body: { status },
+      form: buildTicketImportForm(conferenceId, file),
+      timeoutMs: UPLOAD_TIMEOUT_MS,
     }),
 
-  tickets: (token: string, conferenceId?: number) =>
-    apiRequest<Ticket[]>(
-      `/admin/tickets${conferenceId ? `?conference_id=${conferenceId}` : ""}`,
-      { token },
-    ),
+  ticketTemplate: (token: string) =>
+    requestBytes('/admin/tickets/template', { token, accept: XLSX_MIME, timeoutMs: 60000 }),
 
-  // Multipart upload — do NOT set Content-Type manually; fetch adds the boundary.
-  importTickets: async (
-    token: string,
-    conferenceId: number,
-    file: {
-      uri: string;
-      name: string;
-      mimeType?: string;
-      webFile?: Blob | null;
-    },
-  ): Promise<ApiResponse> => {
-    const form = new FormData();
-    form.append("conference_id", String(conferenceId));
-    if (file.webFile) {
-      // Web: DocumentPicker gives a real File/Blob — FormData needs that, not a {uri} object.
-      form.append("file", file.webFile, file.name);
-    } else {
-      // Native (iOS/Android): React Native FormData accepts the {uri, name, type} shape.
-      form.append("file", {
-        uri: file.uri,
-        name: file.name,
-        type:
-          file.mimeType ||
-          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      } as any);
-    }
-
-    const response = await fetch(`${BASE_URL}/admin/tickets/import`, {
-      method: "POST",
-      headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
-      body: form,
-    });
-
-    const text = await response.text();
-    let data: ApiResponse = {};
-    try {
-      data = text ? JSON.parse(text) : {};
-    } catch {
-      // non-JSON
-    }
-
-    if (!response.ok || data.success === false) {
-      const firstValidationError =
-        data.errors && Object.values(data.errors)[0]?.[0];
-      throw new Error(
-        data.message ||
-          firstValidationError ||
-          `Upload failed (${response.status})`,
-      );
-    }
-    return data;
-  },
+  attendeeExport: (token: string) =>
+    requestBytes('/admin/reports/attendees/export', { token, accept: 'text/csv', timeoutMs: 60000 }),
 };
 
 /* ---------- Admin: Agenda Management (per conference) ---------- */
@@ -394,82 +394,114 @@ export type AgendaPayload = {
 
 export const agendaApi = {
   list: (token: string, conferenceId: number) =>
-    apiRequest<AgendaItem[]>(`/admin/conferences/${conferenceId}/agendas`, {
-      token,
-    }),
+    request<AgendaItem[]>(`/admin/conferences/${conferenceId}/agendas`, { token }),
 
   create: (token: string, conferenceId: number, payload: AgendaPayload) =>
-    apiRequest<AgendaItem>(`/admin/conferences/${conferenceId}/agendas`, {
-      method: "POST",
+    request<AgendaItem>(`/admin/conferences/${conferenceId}/agendas`, { method: 'POST', token, body: payload }),
+
+  update: (token: string, conferenceId: number, agendaId: number, payload: AgendaPayload) =>
+    request<AgendaItem>(`/admin/conferences/${conferenceId}/agendas/${agendaId}`, {
+      method: 'PUT',
       token,
       body: payload,
     }),
 
-  update: (
-    token: string,
-    conferenceId: number,
-    agendaId: number,
-    payload: AgendaPayload,
-  ) =>
-    apiRequest<AgendaItem>(
-      `/admin/conferences/${conferenceId}/agendas/${agendaId}`,
-      {
-        method: "PUT",
-        token,
-        body: payload,
-      },
-    ),
-
   remove: (token: string, conferenceId: number, agendaId: number) =>
-    apiRequest(`/admin/conferences/${conferenceId}/agendas/${agendaId}`, {
-      method: "DELETE",
-      token,
-    }),
+    request(`/admin/conferences/${conferenceId}/agendas/${agendaId}`, { method: 'DELETE', token }),
 };
 
 /* ---------- Admin: Registration Watchlist (approve / reject) ---------- */
 
+/** RegistrationResource. The list exposes id, name, email and photo_url for the user. */
 export type RegistrationEntry = {
   id: number;
   user: {
-    id?: number;
-    name?: string;
-    email?: string;
-    phone?: string;
-    linkedin_url?: string;
-    company_name?: string;
-    designation?: string;
+    id?: number | null;
+    name?: string | null;
+    email?: string | null;
+    photo_url?: string | null;
+    // Not part of RegistrationResource today; kept optional so screens degrade cleanly.
+    phone?: string | null;
+    linkedin_url?: string | null;
+    company_name?: string | null;
+    designation?: string | null;
   };
-  conference: { id?: number; title?: string };
+  conference: { id?: number | null; title?: string | null };
   ticket_reference?: string;
   ticket_source?: string;
-  approval_status: "pending" | "approved" | "rejected";
+  approval_status: 'pending' | 'approved' | 'rejected';
   approval_remarks?: string | null;
   approved_at?: string | null;
   created_at?: string;
 };
 
 export const registrationApi = {
-  list: (token: string, status?: string) =>
-    apiRequest<RegistrationEntry[]>(
-      `/admin/registrations?per_page=100${status ? `&status=${status}` : ""}`,
-      { token },
-    ),
+  list: (token: string, status?: RegistrationEntry['approval_status'], page = 1) =>
+    request<RegistrationEntry[]>(`/admin/registrations?per_page=100&page=${page}${status ? `&status=${status}` : ''}`, { token }),
+
+  show: (token: string, registrationId: number) =>
+    request<RegistrationEntry>(`/admin/registrations/${registrationId}`, { token }),
 
   updateApproval: (
     token: string,
     registrationId: number,
-    approvalStatus: "approved" | "rejected",
+    approvalStatus: 'approved' | 'rejected',
     remarks?: string,
   ) =>
-    apiRequest(`/admin/registrations/${registrationId}/approval`, {
-      method: "PATCH",
+    request<RegistrationEntry>(`/admin/registrations/${registrationId}/approval`, {
+      method: 'PATCH',
       token,
       body: {
         approval_status: approvalStatus,
-        approval_remarks: remarks || null,
+        approval_remarks: remarks?.trim() ? remarks.trim() : null,
       },
     }),
+};
+
+/* ---------- Super Admin: Admin accounts ---------- */
+
+export type AdminUser = {
+  id: number;
+  name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  company_name?: string | null;
+  designation?: string | null;
+  city?: string | null;
+  state?: string | null;
+  area_of_interest?: string | null;
+  linkedin_url?: string | null;
+  remarks?: string | null;
+  status?: string;
+  role?: ApiRole;
+};
+
+export type AdminCreatePayload = {
+  name: string;
+  email: string;
+  phone: string;
+  company_name: string;
+  designation: string;
+  city: string;
+  state: string;
+  area_of_interest: string;
+  password: string;
+  password_confirmation: string;
+  linkedin_url?: string;
+  remarks?: string;
+};
+
+export const adminUsersApi = {
+  list: (token: string) => request<AdminUser[]>('/admin/admins?per_page=100', { token }),
+  show: (token: string, id: number | string) => request<AdminUser>(`/admin/admins/${id}`, { token }),
+  create: (token: string, payload: AdminCreatePayload) =>
+    request<AdminUser>('/admin/admins', { method: 'POST', token, body: payload }),
+  update: (token: string, id: number | string, payload: Record<string, unknown>) =>
+    request<AdminUser>(`/admin/admins/${id}`, { method: 'PUT', token, body: payload }),
+  updateStatus: (token: string, id: number | string, status: 'approved' | 'rejected') =>
+    request<AdminUser>(`/admin/admins/${id}/status`, { method: 'PATCH', token, body: { status } }),
+  remove: (token: string, id: number | string) =>
+    request(`/admin/admins/${id}`, { method: 'DELETE', token }),
 };
 
 /* ------------------------------------------------------------------ */
@@ -497,31 +529,20 @@ export type NotificationPayload = {
 
 export const notificationApi = {
   list: (token: string, conferenceId?: number | null) =>
-    apiRequest<NotificationItem[]>(
-      `/admin/notifications?per_page=100${conferenceId ? `&conference_id=${conferenceId}` : ""}`,
+    request<NotificationItem[]>(
+      `/admin/notifications?per_page=100${conferenceId ? `&conference_id=${conferenceId}` : ''}`,
       { token },
     ),
 
   create: (token: string, payload: NotificationPayload) =>
-    apiRequest<NotificationItem>("/admin/notifications", {
-      method: "POST",
-      token,
-      body: payload,
-    }),
+    request<NotificationItem>('/admin/notifications', { method: 'POST', token, body: payload }),
 
   update: (token: string, id: number, payload: Partial<NotificationPayload>) =>
-    apiRequest<NotificationItem>(`/admin/notifications/${id}`, {
-      method: "PUT",
-      token,
-      body: payload,
-    }),
+    request<NotificationItem>(`/admin/notifications/${id}`, { method: 'PUT', token, body: payload }),
 
   remove: (token: string, id: number) =>
-    apiRequest(`/admin/notifications/${id}`, { method: "DELETE", token }),
+    request(`/admin/notifications/${id}`, { method: 'DELETE', token }),
 
   send: (token: string, id: number) =>
-    apiRequest<{ notification_id: number }>(`/admin/notifications/${id}/send`, {
-      method: "POST",
-      token,
-    }),
+    request<{ notification_id: number }>(`/admin/notifications/${id}/send`, { method: 'POST', token }),
 };

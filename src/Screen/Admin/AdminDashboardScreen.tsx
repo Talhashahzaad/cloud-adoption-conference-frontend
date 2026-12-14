@@ -1,3 +1,4 @@
+import * as theme from '../../theme/tokens';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SymbolView } from 'expo-symbols';
@@ -7,7 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import ExportDataLoader, { ExportDataConfirmation } from '../../components/ExportDataLoader';
 import { useAuth } from '../../context/AuthContext';
 import { useAttendeeDataExport } from '../../hooks/useAttendeeDataExport';
-import { adminApi, registrationApi, type RegistrationEntry } from '../../services/api';
+import { adminApi, fetchAllPages, registrationApi, type RegistrationEntry } from '../../services/api';
 import AdminBottomNav from './AdminBottomNav';
 
 type MetricCardProps = {
@@ -45,14 +46,15 @@ function MetricCard({ icon, value, title, detail, backgroundColor, tintColor, on
 export default function AdminDashboardScreen() {
   const router = useRouter();
   const { user } = useAuth();
-  const { cancelExport, confirmExport, isConfirmationVisible, isExporting, startExport } = useAttendeeDataExport(user?.token);
+  const token = user?.token;
+  const { cancelExport, confirmExport, isConfirmationVisible, isExporting, startExport } = useAttendeeDataExport(token);
   const [activeConferenceCount, setActiveConferenceCount] = useState<number | null>(null);
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const [attendeeCount, setAttendeeCount] = useState<number | null>(null);
   const [recentRegistrations, setRecentRegistrations] = useState<RegistrationEntry[]>([]);
 
   const loadDashboardData = useCallback(async () => {
-    if (!user?.token) {
+    if (!token) {
       setPendingCount(null);
       setAttendeeCount(null);
       setRecentRegistrations([]);
@@ -60,9 +62,10 @@ export default function AdminDashboardScreen() {
     }
 
     try {
-      const response = await registrationApi.list(user.token);
-      const registrations = response.data || [];
-      setAttendeeCount(response.meta?.total ?? registrations.length);
+      // Every page is read so the pending count stays correct beyond the first 100 registrations.
+      const result = await fetchAllPages((page) => registrationApi.list(token, undefined, page));
+      const registrations = result.items;
+      setAttendeeCount(result.total);
       const pendingEntries = registrations.filter(
         (entry) => entry.approval_status === 'pending',
       );
@@ -85,24 +88,23 @@ export default function AdminDashboardScreen() {
       setAttendeeCount(null);
       setRecentRegistrations([]);
     }
-  }, [user?.token]);
+  }, [token]);
 
   const loadActiveConferenceCount = useCallback(async () => {
-    if (!user?.token) {
+    if (!token) {
       setActiveConferenceCount(null);
       return;
     }
 
     try {
-      const response = await adminApi.conferences(user.token);
-      const conferences = response.data || [];
+      const conferences = (await fetchAllPages((page) => adminApi.conferences(token, page))).items;
       setActiveConferenceCount(
         conferences.filter((conference) => conference.status === 'active').length,
       );
     } catch {
       setActiveConferenceCount(null);
     }
-  }, [user?.token]);
+  }, [token]);
 
   useFocusEffect(
     useCallback(() => {
@@ -135,18 +137,18 @@ export default function AdminDashboardScreen() {
 
           <MetricCard icon={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }}
             value={activeConferenceCount === null ? '–' : String(activeConferenceCount)} title="Active Conferences"
-            detail="Currently running" backgroundColor="#F2ECFF"
-            tintColor="#7C3AED"
+            detail="Currently running" backgroundColor={theme.colors.primarySoft}
+            tintColor={theme.colors.primary}
             onPress={() => router.push('/admin-events')} />
 
           <MetricCard icon={{ ios: 'clock', android: 'schedule', web: 'schedule' }}
             value={pendingCount === null ? '–' : String(pendingCount)} title="Pending Approvals" detail="Require your attention"
-            backgroundColor="#FFF3E5" tintColor="#E98200"
+            backgroundColor="#FFF3E5" tintColor={theme.colors.warning}
             onPress={() => router.push('/admin-people')} />
 
           <MetricCard icon={{ ios: 'person.2', android: 'group', web: 'group' }}
-            value={attendeeCount === null ? '–' : String(attendeeCount)} title="Total Users" detail="All registered"
-            backgroundColor="#E5F8F3" tintColor="#00A878" />
+            value={attendeeCount === null ? '–' : String(attendeeCount)} title="Total Registrations" detail="All statuses"
+            backgroundColor="#E5F8F3" tintColor={theme.colors.success} />
 
           <Text style={styles.sectionTitle}>Quick Actions</Text>
 
@@ -165,7 +167,7 @@ export default function AdminDashboardScreen() {
                     web: 'add',
                   }}
                   size={30}
-                  tintColor="#7C3AED"
+                  tintColor={theme.colors.primary}
                 />
               </View>
 
@@ -186,7 +188,7 @@ export default function AdminDashboardScreen() {
                     web: 'schedule',
                   }}
                   size={30}
-                  tintColor="#E98200"
+                  tintColor={theme.colors.warning}
                 />
               </View>
 
@@ -228,7 +230,7 @@ export default function AdminDashboardScreen() {
                     web: 'download',
                   }}
                   size={30}
-                  tintColor="#00A878"
+                  tintColor={theme.colors.success}
                 />
               </View>
 
@@ -293,7 +295,7 @@ const styles = StyleSheet.create({
   screen:
   {
     flex: 1,
-    backgroundColor: '#F7F8FC'
+    backgroundColor: theme.colors.background
   },
 
   safeArea: {
@@ -301,15 +303,15 @@ const styles = StyleSheet.create({
 
   },
   header: {
-    height: 52,
+    minHeight: 52,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#FFFFFF'
+    backgroundColor: theme.colors.surface
   },
 
-  headerTitle: {
-    color: '#1D2639',
-    fontSize: 13,
+  headerTitle: { flexShrink: 1,
+    color: theme.colors.text,
+    fontSize: theme.typography.secondary.fontSize,
     fontWeight: '800'
   },
 
@@ -318,21 +320,21 @@ const styles = StyleSheet.create({
     paddingBottom: 78
   },
 
-  title: {
-    color: '#1D2639',
-    fontSize: 24,
+  title: { flexShrink: 1,
+    color: theme.colors.text,
+    fontSize: theme.typography.screenTitle.fontSize,
     fontWeight: '800'
   },
 
-  subtitle: {
-    color: '#718098',
-    fontSize: 10,
+  subtitle: { flexShrink: 1,
+    color: theme.colors.textMuted,
+    fontSize: theme.typography.caption.fontSize,
     marginBottom: 10
   },
   metricCard: {
     height: 68,
     marginBottom: 9,
-    borderRadius: 12,
+    borderRadius: theme.radius.lg,
     padding: 11,
     flexDirection: 'row',
     alignItems: 'center'
@@ -344,7 +346,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#FFFFFF'
+    backgroundColor: theme.colors.surface
   },
   metricCopy: {
     flex: 1,
@@ -352,20 +354,20 @@ const styles = StyleSheet.create({
   },
 
   metricValue: {
-    color: '#1E273B',
+    color: theme.colors.text,
     fontSize: 21,
     fontWeight: '800'
   },
 
   metricTitle: {
     color: '#263147',
-    fontSize: 11,
+    fontSize: theme.typography.secondary.fontSize,
     fontWeight: '800'
   },
 
   metricDetail: {
     color: '#708098',
-    fontSize: 9
+    fontSize: theme.typography.caption.fontSize
   },
 
   chevron: {
@@ -373,13 +375,13 @@ const styles = StyleSheet.create({
   },
 
   sectionTitle: {
-    color: '#62718A',
-    fontSize: 10,
+    color: theme.colors.textMuted,
+    fontSize: theme.typography.caption.fontSize,
     fontWeight: '800',
     textTransform: 'uppercase',
     letterSpacing: 0.7,
     marginTop: 13,
-    marginBottom: 8
+    marginBottom: theme.spacing.sm
   },
 
   actionsGrid: {
@@ -396,7 +398,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
 
-    shadowColor: '#000',
+    shadowColor: theme.colors.adminBar,
     shadowOffset: {
       width: 0,
       height: 3,
@@ -412,12 +414,12 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 16,
+    marginBottom: theme.spacing.lg,
   },
 
   actionText: {
     color: '#161C2E',
-    fontSize: 10,
+    fontSize: theme.typography.caption.fontSize,
     fontWeight: '800',
     textAlign: 'center',
   },
@@ -461,7 +463,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF'
+    backgroundColor: theme.colors.surface
   },
 
   avatar: {
@@ -470,52 +472,52 @@ const styles = StyleSheet.create({
     borderRadius: 7,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#00A878'
+    backgroundColor: theme.colors.success
   },
 
   avatarText: {
-    color: '#FFFFFF',
-    fontSize: 8,
+    color: theme.colors.surface,
+    fontSize: theme.typography.caption.fontSize,
     fontWeight: '800'
   },
 
   userInfo: {
     flex: 1,
-    marginLeft: 8
+    marginLeft: theme.spacing.sm
   },
 
   userName: {
-    color: '#253046',
-    fontSize: 11,
+    color: theme.colors.text,
+    fontSize: theme.typography.secondary.fontSize,
     fontWeight: '800'
   },
 
   userDetail: {
     color: '#738198',
-    fontSize: 8
+    fontSize: theme.typography.caption.fontSize
   },
 
   pending: {
     overflow: 'hidden',
     borderRadius: 8,
     padding: 5,
-    color: '#FFFFFF',
-    fontSize: 8,
+    color: theme.colors.surface,
+    fontSize: theme.typography.caption.fontSize,
     fontWeight: '800',
-    backgroundColor: '#E98200'
+    backgroundColor: theme.colors.warning
   },
 
-  approvedRegistration: { backgroundColor: '#00A878' },
+  approvedRegistration: { backgroundColor: theme.colors.success },
   rejectedRegistration: { backgroundColor: '#E92A2A' },
-  emptyRegistrations: { paddingVertical: 18, alignItems: 'center', backgroundColor: '#FFFFFF' },
-  emptyRegistrationsText: { color: '#738198', fontSize: 11 },
+  emptyRegistrations: { paddingVertical: 18, alignItems: 'center', backgroundColor: theme.colors.surface },
+  emptyRegistrationsText: { color: '#738198', fontSize: theme.typography.secondary.fontSize },
 
   tabBar: {
     height: 62,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
-    backgroundColor: '#000000'
+    backgroundColor: theme.colors.adminBar
   },
 
   activeTab: {
@@ -524,9 +526,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     alignItems: 'center',
-    backgroundColor: '#7C3AED'
+    backgroundColor: theme.colors.primary
   },
 
-  activeTabText: { color: '#FFFFFF', fontSize: 8 },
-  tabText: { color: '#FFFFFF', fontSize: 9 },
+  activeTabText: { color: theme.colors.surface, fontSize: theme.typography.caption.fontSize },
+  tabText: { color: theme.colors.surface, fontSize: theme.typography.caption.fontSize },
 });

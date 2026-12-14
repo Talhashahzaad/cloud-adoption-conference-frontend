@@ -1,3 +1,4 @@
+import * as theme from '../theme/tokens';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 type ExportConfirmationProps = {
@@ -32,7 +33,7 @@ export default function ExportDataLoader({ visible }: { visible: boolean }) {
     <Modal transparent visible={visible} statusBarTranslucent>
       <View style={styles.backdrop}>
         <View style={styles.card}>
-          <ActivityIndicator color="#7C3AED" size="large" />
+          <ActivityIndicator color={theme.colors.primary} size="large" />
           <Text style={styles.label}>Exporting data...</Text>
         </View>
       </View>
@@ -42,14 +43,14 @@ export default function ExportDataLoader({ visible }: { visible: boolean }) {
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(20, 28, 46, 0.35)' },
-  card: { minWidth: 176, alignItems: 'center', gap: 12, borderRadius: 16, paddingHorizontal: 28, paddingVertical: 24, backgroundColor: '#FFFFFF' },
-  label: { color: '#253046', fontSize: 14, fontWeight: '700' },
-  title: { alignSelf: 'flex-start', color: '#1D2639', fontSize: 18, fontWeight: '800' },
+  card: { minWidth: 176, alignItems: 'center', gap: theme.spacing.md, borderRadius: 16, paddingHorizontal: 28, paddingVertical: theme.spacing.xxl, backgroundColor: theme.colors.surface },
+  label: { color: theme.colors.text, fontSize: 14, fontWeight: '700' },
+  title: { flexShrink: 1, alignSelf: 'flex-start', color: theme.colors.text, fontSize: theme.typography.sectionTitle.fontSize, fontWeight: '800' },
   message: { alignSelf: 'flex-start', color: '#58677E', fontSize: 14 },
-  actions: { alignSelf: 'stretch', flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 8 },
-  button: { minWidth: 70, alignItems: 'center', borderRadius: 8, paddingHorizontal: 16, paddingVertical: 10 },
+  actions: { alignSelf: 'stretch', flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: theme.spacing.sm },
+  button: { minWidth: 70, alignItems: 'center', borderRadius: 8, paddingHorizontal: theme.spacing.lg, paddingVertical: 10 },
   noButton: { backgroundColor: '#EDF0F5' },
-  yesButton: { backgroundColor: '#7C3AED' },
+  yesButton: { backgroundColor: theme.colors.primary },
   noText: { color: '#3D4A60', fontWeight: '700' },
-  yesText: { color: '#FFFFFF', fontWeight: '700' },
+  yesText: { color: theme.colors.surface, fontWeight: '700' },
 });

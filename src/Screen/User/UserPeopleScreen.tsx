@@ -1,76 +1,113 @@
-
-
-import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { SymbolView } from 'expo-symbols';
-import { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useState } from 'react';
+import { StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+
+import AttendeeDetailSheet, { type AttendeeDetail } from '../../components/AttendeeDetailSheet';
+import AttendeeTabBar from '../../components/AttendeeTabBar';
 import { useAuth } from '../../context/AuthContext';
-import { api } from '../../services/api';
+import { useApiData } from '../../hooks/useApiData';
+import { useBookmarkToggle } from '../../hooks/useBookmarkToggle';
+import { api, fetchAllPages, type BookmarkItem } from '../../services/api';
+import { colors, layout } from '../../theme/tokens';
 import PeopleDirectory, { type Person } from '../Common/PeopleDirectory';
 
-const AVATAR_COLORS = ['#7C3AED', '#00A878', '#E98200', '#8B55ED', '#E51D47', '#E3302D', '#0B98B5'];
-
-const tabs = [['Home', 'house', '/dashboard'], ['Agenda', 'calendar', '/agenda'], ['Charts', 'chart.bar', '/charts'], ['People', 'person.2', ''], ['Saved', 'bookmark', '/saved'], ['Profile', 'person', '/profile']] as const;
-
 export default function UserPeopleScreen() {
-    const router = useRouter();
-    const { user } = useAuth();
-    const [attendees, setAttendees] = useState<Person[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState('');
+  const { user } = useAuth();
+  const token = user?.token;
+  const ownId = user?.id;
+  const [selected, setSelected] = useState<{ person: Person; index: number } | null>(null);
 
-    const load = useCallback(async () => {
-        if (!user?.token) return;
-        const token = user.token;
-        setLoading(true);
-        try {
-            const [attendeeRes, bookmarkRes] = await Promise.all([
-                api.myAttendees(token),
-                api.bookmarks(token).catch(() => ({ data: [] as any[] })),
-            ]);
-            const savedIds = new Set((bookmarkRes.data || []).map((b: any) => b.attendee?.id));
-            const mapped: Person[] = (attendeeRes.data || [])
-                .filter((item) => item.user?.id !== user.id)
-                .map((item, index) => ({
-                    id: item.registration_id,
-                    initials: (item.user?.name || '?')
-                        .split(' ')
-                        .map((part: string) => part[0])
-                        .join('')
-                        .toUpperCase()
-                        .slice(0, 2),
-                    name: item.user?.name || 'Attendee',
-                    role: item.user?.designation || '',
-                    company: item.user?.company_name || '',
-                    color: AVATAR_COLORS[index % AVATAR_COLORS.length],
-                    saved: savedIds.has(item.registration_id),
-                }));
-            setAttendees(mapped);
-            setError('');
-        } catch (e) {
-            setError(e instanceof Error ? e.message : 'Failed to load attendees.');
-        } finally {
-            setLoading(false);
+  const { data, loading, refreshing, error, reload, refresh, setData } = useApiData<Person[]>(
+    token
+      ? async () => {
+          const [attendees, bookmarks] = await Promise.all([
+            fetchAllPages((page) => api.myAttendees(token, page)),
+            // The directory is still useful if bookmarks fail to load; they just show as not saved.
+            api.bookmarks(token).catch(() => ({ data: [] as BookmarkItem[] })),
+          ]);
+          const savedIds = new Set((bookmarks.data ?? []).map((bookmark) => bookmark.attendee?.id));
+          return attendees.items
+            .filter((item) => item.user?.id !== ownId)
+            .map((item) => ({
+              id: item.registration_id,
+              name: item.user?.name || 'Attendee',
+              role: item.user?.designation || '',
+              company: item.user?.company_name || '',
+              email: item.user?.email,
+              phone: item.user?.phone,
+              city: item.user?.city,
+              state: item.user?.state,
+              // LinkedIn comes from the attendee record itself, independent of bookmark state.
+              linkedin: item.user?.linkedin_url,
+              photoUrl: item.user?.photo_url,
+              saved: savedIds.has(item.registration_id),
+            }));
         }
-    }, [user?.token, user?.id]);
+      : null,
+    [token, ownId, user?.photoVersion],
+  );
 
-    useEffect(() => { load(); }, [load]);
+  const people = data ?? [];
 
-    const toggleSave = async (person: Person) => {
-        if (!user?.token || !person.id) return;
-        const nextSaved = !person.saved;
-        setAttendees((current) => current.map((p) => (p.id === person.id ? { ...p, saved: nextSaved } : p)));
-        try {
-            if (nextSaved) await api.addBookmark(user.token, person.id);
-            else await api.removeBookmark(user.token, person.id);
-        } catch {
-            // revert on failure
-            setAttendees((current) => current.map((p) => (p.id === person.id ? { ...p, saved: !nextSaved } : p)));
-        }
-    };
+  const onSettled = useCallback(
+    (registrationId: number, saved: boolean) => {
+      setData((current) => (current ? current.map((person) => (person.id === registrationId ? { ...person, saved } : person)) : current));
+    },
+    [setData],
+  );
+  const { toggle, savingIds } = useBookmarkToggle(token, onSettled);
 
-    return <View style={s.screen}><StatusBar style="dark" /><SafeAreaView style={s.safe}><View style={s.content}><PeopleDirectory data={attendees} loading={loading} error={error} onToggleSave={toggleSave} /></View><View style={s.tabs}>{tabs.map(([label, icon, route]) => <Pressable key={label} onPress={() => route && router.replace(route)} style={s.tab}><SymbolView name={{ ios: icon, android: icon === 'calendar' ? 'calendar_month' : icon === 'person.2' ? 'group' : icon === 'chart.bar' ? 'bar_chart' : icon, web: icon === 'calendar' ? 'calendar_month' : icon === 'person.2' ? 'group' : icon === 'chart.bar' ? 'bar_chart' : icon } as never} size={18} tintColor={label === 'People' ? '#7B3FF0' : '#64748B'} /><Text style={[s.tabText, label === 'People' && s.active]}>{label}</Text></Pressable>)}</View></SafeAreaView></View>;
+  const selectedPerson = selected ? people.find((person) => person.id === selected.person.id) ?? selected.person : null;
+  const detail: AttendeeDetail | null = selectedPerson
+    ? {
+        registrationId: selectedPerson.id,
+        name: selectedPerson.name,
+        designation: selectedPerson.role,
+        company: selectedPerson.company,
+        email: selectedPerson.email,
+        phone: selectedPerson.phone,
+        city: selectedPerson.city,
+        state: selectedPerson.state,
+        linkedin: selectedPerson.linkedin,
+        photoUrl: selectedPerson.photoUrl,
+        colorSeed: selected?.index,
+      }
+    : null;
+
+  return (
+    <View style={styles.screen}>
+      <StatusBar style="dark" />
+      <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
+        <View style={styles.content}>
+          <PeopleDirectory
+            data={people}
+            emptyMessage="Other approved attendees of your conference will appear here."
+            emptyTitle="No other attendees yet"
+            error={error}
+            loading={loading}
+            onRefresh={() => void refresh()}
+            onRetry={() => void reload()}
+            onSelect={(person, index) => setSelected({ person, index })}
+            onToggleSave={(person) => void toggle(person.id, !!person.saved)}
+            refreshing={refreshing}
+            savingIds={savingIds}
+          />
+        </View>
+        <AttendeeTabBar />
+        <AttendeeDetailSheet
+          attendee={detail}
+          onClose={() => setSelected(null)}
+          onToggleSave={selectedPerson ? () => void toggle(selectedPerson.id, !!selectedPerson.saved) : undefined}
+          saved={!!selectedPerson?.saved}
+        />
+      </SafeAreaView>
+    </View>
+  );
 }
-const s = StyleSheet.create({ screen: { flex: 1, backgroundColor: '#F7F8FC' }, safe: { flex: 1 }, content: { flex: 1, padding: 13, paddingBottom: 0 }, tabs: { height: 67, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', borderTopWidth: StyleSheet.hairlineWidth, borderColor: '#E3E8F0', backgroundColor: '#FFF' }, tab: { flex: 1, alignItems: 'center', gap: 3 }, tabText: { fontSize: 8, fontWeight: '600', color: '#64748B' }, active: { fontWeight: '800', color: '#7B3FF0' } });
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.background },
+  flex: { flex: 1 },
+  content: { flex: 1, padding: layout.screenPadding, paddingBottom: 0, width: '100%', maxWidth: layout.maxContentWidth, alignSelf: 'center' },
+});

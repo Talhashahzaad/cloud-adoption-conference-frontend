@@ -1,3 +1,5 @@
-import SuperAdminPeopleScreen from '../Screen/SuperAdmin/SuperAdminPeopleScreen';
+import AdminPeopleScreen from '../Screen/Admin/AdminPeopleScreen';
 
-export default SuperAdminPeopleScreen;
+export default function SuperAdminPeople() {
+  return <AdminPeopleScreen variant="superadmin" />;
+}

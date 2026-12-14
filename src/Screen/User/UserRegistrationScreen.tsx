@@ -1,182 +1,109 @@
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { SymbolView } from 'expo-symbols';
-import { useState } from 'react';
-import {
-  Alert,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { useRef, useState } from 'react';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-type FieldProps = {
-  label: string;
-  placeholder: string;
-  value: string;
-  onChangeText: (value: string) => void;
-  keyboardType?: 'default' | 'email-address' | 'phone-pad' | 'url';
-  secureTextEntry?: boolean;
-  onToggleVisibility?: () => void;
+import Banner from '../../components/ui/Banner';
+import Button from '../../components/ui/Button';
+import ScreenHeader from '../../components/ui/ScreenHeader';
+import TextField from '../../components/ui/TextField';
+import { api, ApiError, errorMessage, type RegistrationPayload } from '../../services/api';
+import { colors, elevation, layout, radius, spacing, typography } from '../../theme/tokens';
+import { mergeServerErrors, validateRegistration, type Errors, type RegistrationForm } from '../../utils/validation';
+
+const EMPTY_FORM: RegistrationForm = {
+  ticket_reference: '',
+  name: '',
+  phone: '',
+  email: '',
+  password: '',
+  password_confirmation: '',
+  company_name: '',
+  designation: '',
+  city: '',
+  state: '',
+  area_of_interest: '',
+  linkedin_url: '',
+  remarks: '',
 };
 
-function Field({
-  label,
-  placeholder,
-  value,
-  onChangeText,
-  keyboardType = 'default',
-  secureTextEntry,
-  onToggleVisibility,
-}: FieldProps) {
-  return (
-    <View style={styles.fieldGroup}>
-      <Text style={styles.label}>{label}
-        <Text style={styles.required}>*</Text></Text>
-      <View
-        style={styles.inputWrap}>
-        <TextInput
-          autoCapitalize="none"
-          keyboardType={keyboardType}
-          onChangeText={onChangeText}
-          placeholder={placeholder}
-          placeholderTextColor="#A9B0BF"
-          secureTextEntry={secureTextEntry}
-          style={styles.input}
-          value={value}
-        />
-        {onToggleVisibility ? (
-          <Pressable accessibilityLabel="Show or hide password" hitSlop={10}
-            onPress={onToggleVisibility}
-            style={styles.iconButton}>
-            <SymbolView
-              name={{
-                ios: 'eye', android: 'visibility', web: 'visibility'
-              }} size={16} tintColor="#8690A1" />
-          </Pressable>
-        ) : null}
-      </View>
-    </View>
-  );
+const FIELD_NAMES = Object.keys(EMPTY_FORM) as (keyof RegistrationForm)[];
+
+/**
+ * The registration endpoint reports ticket and conference problems as a plain message
+ * (no field key). Attach the ones about the ticket or the email to the field the user must fix.
+ */
+function fieldForServerMessage(message: string): keyof RegistrationForm | null {
+  const text = message.toLowerCase();
+  if (text.includes('email does not match')) return 'email';
+  if (text.includes('ticket')) return 'ticket_reference';
+  return null;
 }
 
-const REGISTER_ENDPOINT = process.env.EXPO_PUBLIC_USER_REGISTER_URL;
-
+/** Attendee self-registration (UAT TC-16 to TC-18). Open to anyone holding an imported ticket. */
 export default function UserRegistrationScreen() {
   const router = useRouter();
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [form, setForm] = useState<RegistrationForm>(EMPTY_FORM);
+  const [errors, setErrors] = useState<Errors<keyof RegistrationForm>>({});
+  const [formError, setFormError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState('');
-  const [form, setForm] = useState({
-    name: '',
-    phone: '',
-    email: '',
-    password: '',
-    passwordConfirmation: '',
-    ticketReference: '',
-    company: '',
-    designation: '',
-    city: '',
-    state: '',
-    interest: '',
-    linkedIn: '',
-    remarks: '',
-  });
-  const update = (key: keyof typeof form) => (value: string) => setForm((current) => ({ ...current, [key]: value }));
+  const submittingRef = useRef(false);
 
-
-  const isFormValid =
-    form.name.trim() !== '' &&
-    form.email.trim() !== '' &&
-    form.password.trim() !== '' &&
-    form.passwordConfirmation.trim() !== '' &&
-    form.phone.trim() !== '' &&
-    form.company.trim() !== '' &&
-    form.designation.trim() !== '' &&
-    form.interest.trim() !== '' &&
-    form.ticketReference.trim() !== '' &&
-    form.city.trim() !== '' &&
-    form.state.trim() !== '';
+  const update = (key: keyof RegistrationForm) => (value: string) => {
+    setForm((current) => ({ ...current, [key]: value }));
+    if (errors[key]) setErrors((current) => ({ ...current, [key]: undefined }));
+  };
 
   const handleSubmit = async () => {
-    // Validate all required fields
-    if (!form.name || !form.email || !form.password || !form.passwordConfirmation || !form.phone || !form.company || !form.designation || !form.interest || !form.ticketReference || !form.city || !form.state) {
-      setError('Please fill in all required fields');
+    if (submittingRef.current) return;
+
+    const clientErrors = validateRegistration(form);
+    setErrors(clientErrors);
+    if (Object.keys(clientErrors).length) {
+      setFormError('Please correct the highlighted fields.');
       return;
     }
 
-    // Validate password confirmation
-    if (form.password !== form.passwordConfirmation) {
-      setError('Passwords do not match');
-      return;
-    }
+    const email = form.email.trim();
+    const payload: RegistrationPayload = {
+      ticket_reference: form.ticket_reference.trim(),
+      name: form.name.trim(),
+      phone: form.phone.trim(),
+      email,
+      password: form.password,
+      password_confirmation: form.password_confirmation,
+      company_name: form.company_name.trim(),
+      designation: form.designation.trim(),
+      city: form.city.trim(),
+      state: form.state.trim(),
+    };
+    // Optional fields are sent only when filled in.
+    if (form.area_of_interest.trim()) payload.area_of_interest = form.area_of_interest.trim();
+    if (form.linkedin_url.trim()) payload.linkedin_url = form.linkedin_url.trim();
+    if (form.remarks.trim()) payload.remarks = form.remarks.trim();
 
-    if (!REGISTER_ENDPOINT) {
-      setError('Registration service is not configured. Please contact support.');
-      return;
-    }
-
-    setError('');
+    submittingRef.current = true;
+    setFormError('');
     setIsSubmitting(true);
-
     try {
-      const response = await fetch(REGISTER_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          name: form.name,
-          email: form.email,
-          password: form.password,
-          password_confirmation: form.passwordConfirmation,
-          ticket_reference: form.ticketReference,
-          phone: form.phone,
-          company_name: form.company,
-          designation: form.designation,
-          city: form.city,
-          state: form.state,
-          area_of_interest: form.interest,
-          linkedin_url: form.linkedIn,
-          remarks: form.remarks,
-        }),
-      });
-
-      const responseText = await response.text();
-      let data: any = {};
-
-      try {
-        data = responseText ? JSON.parse(responseText) : {};
-      } catch {
-        // Handle non-JSON response
+      await api.register(payload);
+      // The conference is decided by the ticket on the server and approval is an admin action;
+      // the app only hands over to the verification step.
+      router.replace({ pathname: '/verify-email', params: { email, mode: 'registered' } });
+    } catch (error) {
+      // Entered values are kept so a recoverable failure never costs the user their input.
+      if (error instanceof ApiError) {
+        const serverErrors = mergeServerErrors(error.fieldErrors, FIELD_NAMES);
+        if (!Object.keys(serverErrors).length) {
+          const field = fieldForServerMessage(error.message);
+          if (field) serverErrors[field] = error.message;
+        }
+        setErrors(serverErrors);
       }
-
-      const isSuccess = response.ok && data.success !== false;
-      if (!isSuccess) {
-        const firstValidationError =
-          data.errors && Object.values(data.errors as Record<string, string[]>)[0]?.[0];
-        throw new Error(data.message || firstValidationError || 'Registration failed. Please try again.');
-      }
-
-      // Registration successful — user must verify email, then wait for admin approval
-      const successMessage =
-        data.message ||
-        'Please verify your email. After verification your account will be reviewed by the administrator.';
-      if (Platform.OS === 'web') {
-        (globalThis as any).alert(`Registration Successful\n\n${successMessage}`);
-        router.replace('/');
-      } else {
-        Alert.alert('Registration Successful', successMessage, [
-          { text: 'OK', onPress: () => router.replace('/') },
-        ]);
-      }
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Registration failed. Please try again.');
+      setFormError(errorMessage(error, 'Registration failed. Please try again.'));
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -184,142 +111,173 @@ export default function UserRegistrationScreen() {
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
-      <SafeAreaView style={styles.safeArea}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
-          style={styles.flex}
-        >
-          <View style={styles.header}>
-            <Pressable accessibilityLabel="Go back" hitSlop={12}
-              onPress={() => router.push('/')} style={styles.backButton}>
-              <SymbolView name={{
-                ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back'
-              }} size={18} tintColor="#6D32E5" />
-              <Text style={styles.backText}>Back</Text>
-            </Pressable>
-            <Text style={styles.headerTitle}>Create Account</Text>
-            <View style={styles.headerSpacer} />
-          </View>
-
+      <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
+        <ScreenHeader title="Create Account" onBack={() => router.back()} backLabel="Back to sign in" />
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.flex}>
           <ScrollView
+            automaticallyAdjustKeyboardInsets
             contentContainerStyle={styles.content}
+            keyboardDismissMode="interactive"
             keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag"
             showsVerticalScrollIndicator={false}
           >
-            <Text style={styles.helper}>All required fields must be completed.</Text>
+            <Text style={styles.helper}>
+              Fields marked <Text style={styles.required}>*</Text> are required. Use the ticket reference and email address from your
+              conference ticket.
+            </Text>
 
-            <Text style={styles.sectionTitle}>Personal Information</Text>
+            <Text accessibilityRole="header" style={styles.sectionTitle}>
+              Ticket & Account
+            </Text>
             <View style={styles.card}>
-              <Field
+              <TextField
+                autoCapitalize="characters"
+                autoCorrect={false}
+                error={errors.ticket_reference}
                 label="Ticket Reference"
-                placeholder="Enter your ticket reference"
-                value={form.ticketReference}
-                onChangeText={update('ticketReference')} />
-              <Field
+                onChangeText={update('ticket_reference')}
+                placeholder="As shown on your ticket"
+                required
+                value={form.ticket_reference}
+              />
+              <TextField
+                autoCapitalize="words"
+                autoComplete="name"
+                error={errors.name}
                 label="Full Name"
+                onChangeText={update('name')}
                 placeholder="First Last"
+                required
+                textContentType="name"
                 value={form.name}
-                onChangeText={update('name')} />
-              <Field
+              />
+              <TextField
+                autoComplete="tel"
+                error={errors.phone}
+                helper="10 to 15 digits, numbers only."
+                keyboardType="number-pad"
                 label="Phone Number"
-                placeholder="+1 (555) 000-0000"
+                maxLength={15}
+                onChangeText={update('phone')}
+                placeholder="15550001234"
+                required
                 value={form.phone}
-                keyboardType="phone-pad"
-                onChangeText={update('phone')} />
-              <Field
-                label="Email"
-                placeholder="you@company.com"
-                value={form.email}
+              />
+              <TextField
+                autoCapitalize="none"
+                autoComplete="email"
+                autoCorrect={false}
+                error={errors.email}
+                helper="Must match the email on your ticket."
                 keyboardType="email-address"
-                onChangeText={update('email')} />
-              <Field
+                label="Email"
+                onChangeText={update('email')}
+                placeholder="you@company.com"
+                required
+                textContentType="emailAddress"
+                value={form.email}
+              />
+              <TextField
+                autoCapitalize="none"
+                autoComplete="new-password"
+                autoCorrect={false}
+                error={errors.password}
+                helper="At least 8 characters with upper and lower case letters, a number and a symbol."
                 label="Password"
-                placeholder="Minimum 8 characters"
-                value={form.password}
-                secureTextEntry={!showPassword}
                 onChangeText={update('password')}
-                onToggleVisibility={() => setShowPassword((current) => !current)} />
-              <Field
+                password
+                required
+                textContentType="newPassword"
+                value={form.password}
+              />
+              <TextField
+                autoCapitalize="none"
+                autoComplete="new-password"
+                autoCorrect={false}
+                error={errors.password_confirmation}
                 label="Confirm Password"
-                placeholder="Re-enter your password"
-                value={form.passwordConfirmation}
-                secureTextEntry={!showConfirmPassword}
-                onChangeText={update('passwordConfirmation')}
-                onToggleVisibility={() => setShowConfirmPassword((current) => !current)} />
+                onChangeText={update('password_confirmation')}
+                password
+                required
+                textContentType="newPassword"
+                value={form.password_confirmation}
+              />
             </View>
 
-            <Text
-              style={styles.sectionTitle}>
+            <Text accessibilityRole="header" style={styles.sectionTitle}>
               Professional Details
             </Text>
             <View style={styles.card}>
-              <Field
+              <TextField
+                autoCapitalize="words"
+                error={errors.company_name}
                 label="Company"
+                onChangeText={update('company_name')}
                 placeholder="Your organisation"
-                value={form.company}
-                onChangeText={update('company')} />
-              <Field
+                required
+                value={form.company_name}
+              />
+              <TextField
+                autoCapitalize="words"
+                error={errors.designation}
                 label="Designation"
+                onChangeText={update('designation')}
                 placeholder="Your job title"
+                required
                 value={form.designation}
-                onChangeText={update('designation')} />
-              <Field
+              />
+              <TextField
+                autoCapitalize="words"
+                error={errors.city}
                 label="City"
-                placeholder="San Francisco"
+                onChangeText={update('city')}
+                required
                 value={form.city}
-                onChangeText={update('city')} />
-              <Field
+              />
+              <TextField
+                autoCapitalize="words"
+                error={errors.state}
                 label="State"
-                placeholder="CA"
+                onChangeText={update('state')}
+                required
                 value={form.state}
-                onChangeText={update('state')} />
+              />
             </View>
 
-            <Text style={styles.sectionTitle}>Interests</Text>
+            <Text accessibilityRole="header" style={styles.sectionTitle}>
+              Optional
+            </Text>
             <View style={styles.card}>
-              <Field
+              <TextField
+                error={errors.area_of_interest}
                 label="Area of Interest"
-                placeholder="e.g., Cloud Computing, AI, DevOps"
-                value={form.interest}
-                onChangeText={update('interest')} />
-              <Field
-                label="LinkedIn URL" placeholder="linkedin.com/in/yourprofile"
-                value={form.linkedIn} keyboardType="url"
-                onChangeText={update('linkedIn')} />
-              <View style={styles.fieldGroup}>
-                <Text style={styles.label}>Remarks</Text>
-                <TextInput multiline onChangeText={update('remarks')}
-                  placeholder="Anything you'd like us to know"
-                  placeholderTextColor="#A9B0BF" style={styles.remarks}
-                  textAlignVertical="top"
-                  value={form.remarks} />
-              </View>
+                onChangeText={update('area_of_interest')}
+                placeholder="e.g. Cloud Computing, AI, DevOps"
+                value={form.area_of_interest}
+              />
+              <TextField
+                autoCapitalize="none"
+                autoCorrect={false}
+                error={errors.linkedin_url}
+                keyboardType="url"
+                label="LinkedIn URL"
+                onChangeText={update('linkedin_url')}
+                placeholder="https://www.linkedin.com/in/your-name"
+                value={form.linkedin_url}
+              />
+              <TextField
+                error={errors.remarks}
+                label="Remarks"
+                multiline
+                onChangeText={update('remarks')}
+                placeholder="Anything you'd like us to know"
+                value={form.remarks}
+              />
             </View>
 
-            {error ? <Text style={styles.errorText}>{error}</Text> : null}
-            <Pressable
-              onPress={handleSubmit}
-              disabled={!isFormValid || isSubmitting}
-              style={[
-                styles.submitButton,
-                isFormValid && styles.submitButtonActive,
-                (!isFormValid || isSubmitting) && styles.submitButtonDisabled,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.submitText,
-                  !isFormValid && styles.submitTextDisabled,
-                ]}
-              >
-                {isSubmitting ? 'Submitting...' : 'Submit Registration'}
-              </Text>
-            </Pressable>
-            <Text
-              style={styles.terms}>
-              By registering you agree to the Conference Code of{`\n`}Conduct.</Text>
+            {formError ? <Banner tone="error" message={formError} /> : null}
+            <Button label="Submit Registration" loading={isSubmitting} onPress={() => void handleSubmit()} />
+            <Text style={styles.terms}>By registering you agree to the Conference Code of Conduct.</Text>
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
@@ -328,179 +286,19 @@ export default function UserRegistrationScreen() {
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: '#F6F8FC'
-  },
-  safeArea: {
-    flex: 1
-  },
-  flex: {
-    flex: 1
-  },
-  header: {
-    height: 58,
-    backgroundColor: '#FFFFFF',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#E9ECF2'
-  },
-  backButton: {
-    minWidth: 64,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3
-  },
-  backText: {
-    color: '#6D32E5',
-    fontSize: 13,
-    fontWeight: '600'
-  },
-  headerTitle: {
-    color: '#20243A',
-    fontSize: 15,
-    fontWeight: '800'
-  },
-  headerSpacer: {
-    width: 64
-  },
-  content: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 200,
-  },
-  helper: {
-    color: '#69758A',
-    fontSize: 12,
-    textAlign: 'center',
-    marginBottom: 18
-  },
-  sectionTitle: {
-    color: '#607089',
-    fontSize: 10,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-    letterSpacing: 0.7,
-    marginBottom: 8,
-    marginTop: 10
-  },
+  screen: { flex: 1, backgroundColor: colors.background },
+  flex: { flex: 1 },
+  content: { padding: layout.screenPadding, paddingBottom: spacing.xxxl + spacing.lg, width: '100%', maxWidth: layout.maxContentWidth, alignSelf: 'center' },
+  helper: { ...typography.secondary, marginBottom: spacing.lg },
+  required: { color: colors.danger, fontWeight: '700' },
+  sectionTitle: { ...typography.sectionTitle, marginBottom: spacing.sm },
   card: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    padding: 12,
-    shadowColor: '#24314D',
-    shadowOpacity: 0.05,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 3 },
-    elevation: 2
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.lg,
+    marginBottom: spacing.xl,
+    ...elevation.card,
   },
-  fieldGroup: {
-    gap: 6,
-    marginBottom: 13
-  },
-  label: {
-    color: '#62708A',
-    fontSize: 10,
-    lineHeight: 13,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-    letterSpacing: 0.55
-  },
-  required: {
-    color: '#EF476F'
-  },
-  inputWrap: {
-    height: 43,
-    borderWidth: 1,
-    borderColor: '#E1E6EF',
-    borderRadius: 9,
-    backgroundColor: '#FBFCFE',
-    flexDirection: 'row',
-    alignItems: 'center'
-  },
-  input: {
-    flex: 1,
-    height: '100%',
-    paddingHorizontal: 11,
-    color: '#242B3A',
-    fontSize: 13
-  },
-  iconButton: {
-    height: 40,
-    width: 38,
-    alignItems: 'center',
-    justifyContent: 'center'
-  },
-  select: {
-    height: 43,
-    borderWidth: 1,
-    borderColor: '#E1E6EF',
-    borderRadius: 9,
-    backgroundColor: '#FBFCFE',
-    paddingHorizontal: 11,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between'
-  },
-  placeholder: {
-    color: '#A9B0BF',
-    fontSize: 13
-  },
-  remarks: {
-    minHeight: 72,
-    borderWidth: 1,
-    borderColor: '#E1E6EF',
-    borderRadius: 9,
-    backgroundColor: '#FBFCFE',
-    paddingHorizontal: 11,
-    paddingTop: 10, color: '#242B3A',
-    fontSize: 13
-  },
-  errorText: {
-    color: '#EF476F',
-    fontSize: 12,
-    textAlign: 'center',
-    marginBottom: 12,
-    backgroundColor: '#FFE8F0',
-    padding: 10,
-    borderRadius: 8,
-  },
-
-  terms: {
-    color: '#758198',
-    fontSize: 10,
-    lineHeight: 14,
-    textAlign: 'center',
-    marginTop: 10
-  },
-
-  submitButton: {
-    height: 48,
-    marginTop: 18,
-    borderRadius: 8,
-    backgroundColor: '#D9E1EC',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  submitButtonActive: {
-    backgroundColor: '#8B5CF6',
-  },
-
-  submitButtonDisabled: {
-    opacity: 0.65,
-  },
-
-  submitText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '800',
-  },
-
-  submitTextDisabled: {
-    color: '#8A94A6',
-  },
+  terms: { ...typography.caption, textAlign: 'center', marginTop: spacing.md },
 });

@@ -1,27 +1,32 @@
-
-
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { SymbolView } from 'expo-symbols';
-import { useCallback, useEffect, useState } from 'react';
-import { Alert, Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+
+import SuperAdminTabBar from '../../components/SuperAdminTabBar';
+import Avatar from '../../components/ui/Avatar';
+import Banner from '../../components/ui/Banner';
+import Button from '../../components/ui/Button';
+import ScreenHeader from '../../components/ui/ScreenHeader';
+import StateView from '../../components/ui/StateView';
+import TextField from '../../components/ui/TextField';
 import { useAuth } from '../../context/AuthContext';
-import { registrationApi, type RegistrationEntry } from '../../services/api';
+import { useApiData } from '../../hooks/useApiData';
+import { errorMessage, fetchAllPages, registrationApi, type RegistrationEntry } from '../../services/api';
+import { colors, elevation, layout, radius, spacing, touchTarget, typography } from '../../theme/tokens';
 import AdminBottomNav from './AdminBottomNav';
 
-type ReviewStatus = 'pending' | 'approved' | 'rejected';
+type ReviewStatus = RegistrationEntry['approval_status'];
+type Decision = 'approved' | 'rejected';
 
-const AVATAR_COLORS = ['#7C3AED', '#00A878', '#E98200', '#8B55ED', '#E51D47', '#0B98B5'];
+const FILTERS: ReviewStatus[] = ['pending', 'approved', 'rejected'];
 
-// Alert.alert is a no-op on react-native-web, so route through browser dialogs there.
-function notify(title: string, message: string) {
-  if (Platform.OS === 'web') {
-    (globalThis as any).alert(`${title}\n\n${message}`);
-  } else {
-    Alert.alert(title, message);
-  }
-}
+const STATUS: Record<ReviewStatus, { label: string; fg: string; bg: string }> = {
+  pending: { label: 'Pending review', fg: colors.warning, bg: colors.warningSoft },
+  approved: { label: 'Approved', fg: colors.success, bg: colors.successSoft },
+  rejected: { label: 'Rejected', fg: colors.danger, bg: colors.dangerSoft },
+};
 
 function submittedLabel(createdAt?: string) {
   if (!createdAt) return '';
@@ -34,260 +39,307 @@ function submittedLabel(createdAt?: string) {
   return `Submitted ${days} day${days === 1 ? '' : 's'} ago`;
 }
 
-function WatchlistCard({
-  entry,
-  color,
-  onReview,
-  busy,
-}: {
-  entry: RegistrationEntry;
-  color: string;
-  onReview: (status: 'approved' | 'rejected') => void;
-  busy: boolean;
-}) {
-  const name = entry.user?.name || 'Attendee';
-  const initials = name
-    .split(' ')
-    .map((part) => part[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 2);
-  const roleLine = [entry.user?.designation, entry.user?.company_name].filter(Boolean).join(' · ');
+/** A registration whose account was closed keeps its history but has no profile and cannot be reviewed. */
+function isClosedAccount(entry: RegistrationEntry) {
+  return entry.user?.id == null;
+}
 
+function StatusBadge({ status }: { status: ReviewStatus }) {
+  const style = STATUS[status] ?? STATUS.pending;
   return (
-    <View style={styles.card}>
-      <View style={styles.cardHeader}>
-        <View style={[styles.avatar, { backgroundColor: color }]}>
-          <Text style={styles.avatarText}>{initials}</Text>
-        </View>
-        <View style={styles.personInfo}>
-          <View style={styles.nameRow}>
-            <Text style={styles.name}>{name}</Text>
-            <Text
-              style={[
-                styles.statusBadge,
-                entry.approval_status === 'pending' && styles.pending,
-                entry.approval_status === 'approved' && styles.approved,
-                entry.approval_status === 'rejected' && styles.rejected,
-              ]}
-            >
-              {entry.approval_status}
-            </Text>
-          </View>
-          {roleLine ? <Text style={styles.role}>{roleLine}</Text> : null}
-        </View>
-      </View>
-      <View style={styles.divider} />
-      <Text style={styles.detail}>✉ {entry.user?.email || '-'}</Text>
-      <Text style={styles.detail}># {entry.ticket_reference || '-'}</Text>
-      <Text style={styles.detail}>▣ {entry.conference?.title || '-'}</Text>
-      {entry.user?.phone ? <Text style={styles.detail}>⌕ {entry.user.phone}</Text> : null}
-      {entry.user?.linkedin_url ? (
-        <Pressable onPress={() => Linking.openURL(entry.user.linkedin_url as string)}>
-          <Text style={styles.link}>♧ LinkedIn Profile ↗</Text>
-        </Pressable>
-      ) : null}
-      <Text style={styles.submitted}>{submittedLabel(entry.created_at)}</Text>
-      <View style={styles.actionRow}>
-        {entry.approval_status !== 'approved' ? (
-          <Pressable
-            accessibilityLabel={`Approve ${name}`}
-            accessibilityRole="button"
-            disabled={busy}
-            onPress={() => onReview('approved')}
-            style={[styles.approve, busy && styles.busy]}
-          >
-            <Text style={styles.actionText}>{busy ? '...' : '✓ Approve'}</Text>
-          </Pressable>
-        ) : null}
-        {entry.approval_status !== 'rejected' ? (
-          <Pressable
-            accessibilityLabel={`Reject ${name}`}
-            accessibilityRole="button"
-            disabled={busy}
-            onPress={() => onReview('rejected')}
-            style={[styles.reject, busy && styles.busy]}
-          >
-            <Text style={styles.actionText}>{busy ? '...' : '✕ Reject'}</Text>
-          </Pressable>
-        ) : null}
-      </View>
+    <View style={[styles.badge, { backgroundColor: style.bg }]}>
+      <Text style={[styles.badgeText, { color: style.fg }]}>{style.label}</Text>
     </View>
   );
 }
 
-export default function AdminPeopleScreen() {
+function Detail({ label, value }: { label: string; value?: string | null }) {
+  return (
+    <View style={styles.detailRow}>
+      <Text style={styles.detailLabel}>{label}</Text>
+      <Text selectable style={styles.detailValue}>
+        {value || '—'}
+      </Text>
+    </View>
+  );
+}
+
+type Props = { variant?: 'admin' | 'superadmin' };
+
+/** Registration Watchlist (UAT TC-21 / TC-22). Admin and Super Admin share it; only the navigation differs. */
+export default function AdminPeopleScreen({ variant = 'admin' }: Props) {
   const router = useRouter();
   const { user } = useAuth();
-  const [entries, setEntries] = useState<RegistrationEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [listError, setListError] = useState('');
+  const token = user?.token;
   const [activeFilter, setActiveFilter] = useState<ReviewStatus>('pending');
-  const [busyId, setBusyId] = useState<number | null>(null);
+  const [review, setReview] = useState<{ entry: RegistrationEntry; index: number } | null>(null);
+  const [remarks, setRemarks] = useState('');
+  const [reviewError, setReviewError] = useState('');
+  const [submitting, setSubmitting] = useState<Decision | null>(null);
+  const [notice, setNotice] = useState('');
+  const submittingRef = useRef(false);
 
-  const load = useCallback(async () => {
-    if (!user?.token) return;
-    setLoading(true);
-    try {
-      const res = await registrationApi.list(user.token);
-      setEntries(res.data || []);
-      setListError('');
-    } catch (e) {
-      setListError(e instanceof Error ? e.message : 'Failed to load registrations.');
-    } finally {
-      setLoading(false);
-    }
-  }, [user?.token]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const counts = entries.reduce<Record<ReviewStatus, number>>(
-    (result, entry) => {
-      const key = (entry.approval_status || 'pending') as ReviewStatus;
-      result[key] = (result[key] || 0) + 1;
-      return result;
-    },
-    { pending: 0, approved: 0, rejected: 0 },
+  const { data, loading, refreshing, error, reload, refresh } = useApiData<RegistrationEntry[]>(
+    token ? async () => (await fetchAllPages((page) => registrationApi.list(token, undefined, page))).items : null,
+    [token],
   );
+  const entries = useMemo(() => data ?? [], [data]);
 
-  const visibleEntries = entries.filter((entry) => entry.approval_status === activeFilter);
+  const counts = useMemo(() => {
+    const result: Record<ReviewStatus, number> = { pending: 0, approved: 0, rejected: 0 };
+    for (const entry of entries) {
+      if (entry.approval_status in result) result[entry.approval_status] += 1;
+    }
+    return result;
+  }, [entries]);
 
-  const review = async (entry: RegistrationEntry, status: 'approved' | 'rejected') => {
-    if (!user?.token) return;
-    setBusyId(entry.id);
+  const visible = useMemo(() => entries.filter((entry) => entry.approval_status === activeFilter), [entries, activeFilter]);
+
+  const openReview = (entry: RegistrationEntry, index: number) => {
+    setReview({ entry, index });
+    setRemarks(entry.approval_remarks ?? '');
+    setReviewError('');
+  };
+
+  const closeReview = useCallback(() => {
+    if (submittingRef.current) return;
+    setReview(null);
+  }, []);
+
+  const decide = async (decision: Decision) => {
+    if (!token || !review || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(decision);
+    setReviewError('');
     try {
-      await registrationApi.updateApproval(user.token, entry.id, status);
-      setEntries((current) =>
-        current.map((item) => (item.id === entry.id ? { ...item, approval_status: status } : item)),
-      );
-      notify(
-        status === 'approved' ? 'Approved' : 'Rejected',
-        status === 'approved'
-          ? `${entry.user?.name || 'User'} can now log in to the app.`
-          : `${entry.user?.name || 'User'} has been rejected and cannot log in.`,
-      );
+      await registrationApi.updateApproval(token, review.entry.id, decision, remarks);
+      const name = review.entry.user?.name || 'The attendee';
+      setReview(null);
+      setNotice(decision === 'approved' ? `${name} was approved and can now sign in.` : `${name} was rejected and cannot sign in.`);
+      // Re-read from the server so status, counts and remarks reflect what was stored.
+      await refresh();
     } catch (e) {
-      notify('Error', e instanceof Error ? e.message : 'Failed to update registration.');
+      setReviewError(errorMessage(e, 'Failed to update the registration.'));
     } finally {
-      setBusyId(null);
+      submittingRef.current = false;
+      setSubmitting(null);
     }
   };
+
+  const homeRoute = variant === 'superadmin' ? '/superadmin-dashboard' : '/admin-dashboard';
+  const reviewEntry = review?.entry ?? null;
 
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
-      <SafeAreaView style={styles.safeArea}>
-        <View style={styles.header}>
-          <Pressable
-            accessibilityLabel="Go back"
-            accessibilityRole="button"
-            onPress={() => router.replace('/admin-dashboard')}
-            hitSlop={10}
-            style={styles.backButton}
-          >
-            <SymbolView name={{ ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back' }} size={19} tintColor="#253046" />
-          </Pressable>
-          <Text style={styles.headerTitle}>Watchlist</Text>
-          <View style={styles.headerSpacer} />
+      <SafeAreaView style={styles.flex}>
+        <ScreenHeader title="Watchlist" onBack={() => router.replace(homeRoute)} />
+
+        <View style={styles.top}>
+          <Text style={styles.subtitle}>
+            {entries.length} registration{entries.length === 1 ? '' : 's'}
+          </Text>
+          <View accessibilityRole="tablist" style={styles.filterRow}>
+            {FILTERS.map((filter) => {
+              const selected = activeFilter === filter;
+              return (
+                <Pressable
+                  key={filter}
+                  accessibilityLabel={`${filter}, ${counts[filter]}`}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected }}
+                  onPress={() => setActiveFilter(filter)}
+                  style={[styles.filterButton, selected && styles.filterButtonActive]}
+                >
+                  <Text numberOfLines={1} style={[styles.filterText, selected && styles.filterTextActive]}>
+                    {filter[0].toUpperCase() + filter.slice(1)} ({counts[filter]})
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {notice ? <Banner tone="success" message={notice} /> : null}
+          {error && data ? <Banner tone="error" message={`${error} Pull down to try again.`} /> : null}
         </View>
-        <ScrollView
-          contentContainerStyle={styles.content}
-          refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#7C3AED" colors={["#7C3AED"]} />}
-        >
-          <View style={styles.titleRow}>
-            <View>
-              <Text style={styles.title}>Watchlist</Text>
-              <Text style={styles.subtitle}>
-                {entries.length} total entr{entries.length === 1 ? 'y' : 'ies'}
-              </Text>
-            </View>
-          </View>
-          <View style={styles.filterRow}>
-            {(['pending', 'approved', 'rejected'] as ReviewStatus[]).map((filter) => (
-              <Pressable
-                key={filter}
-                accessibilityRole="button"
-                onPress={() => setActiveFilter(filter)}
-                style={[styles.filterButton, activeFilter === filter && styles.activeFilter]}
-              >
-                <Text style={[styles.filter, activeFilter === filter && styles.activeFilterText]}>
-                  {filter[0].toUpperCase() + filter.slice(1)} ({counts[filter]})
+
+        {loading && !data ? (
+          <StateView kind="loading" message="Loading registrations…" />
+        ) : error && !data ? (
+          <StateView kind="error" message={error} onRetry={() => void reload()} />
+        ) : (
+          <FlatList
+            contentContainerStyle={styles.list}
+            data={visible}
+            keyExtractor={(entry) => String(entry.id)}
+            ListEmptyComponent={
+              <StateView
+                kind="empty"
+                title={`No ${activeFilter} registrations`}
+                message={activeFilter === 'pending' ? 'New registrations appear here once attendees sign up.' : undefined}
+              />
+            }
+            refreshControl={
+              <RefreshControl colors={[colors.primary]} onRefresh={() => void refresh()} refreshing={refreshing} tintColor={colors.primary} />
+            }
+            renderItem={({ item, index }) => {
+              const closed = isClosedAccount(item);
+              const name = item.user?.name || (closed ? 'Closed account' : 'Attendee');
+              return (
+                <Pressable
+                  accessibilityHint="Opens the registration details"
+                  accessibilityLabel={`${name}, ${STATUS[item.approval_status]?.label ?? item.approval_status}`}
+                  accessibilityRole="button"
+                  onPress={() => openReview(item, index)}
+                  style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+                >
+                  <View style={styles.cardHeader}>
+                    <Avatar colorSeed={index} name={item.user?.name} photoUrl={item.user?.photo_url} size={44} />
+                    <View style={styles.personInfo}>
+                      <Text numberOfLines={2} style={styles.name}>
+                        {name}
+                      </Text>
+                      <Text numberOfLines={1} style={styles.email}>
+                        {item.user?.email || 'No email on record'}
+                      </Text>
+                    </View>
+                  </View>
+                  <View style={styles.cardMeta}>
+                    <StatusBadge status={item.approval_status} />
+                    <Text numberOfLines={1} style={styles.ticket}>
+                      Ticket {item.ticket_reference || '—'}
+                    </Text>
+                  </View>
+                  <Text numberOfLines={1} style={styles.conference}>
+                    {item.conference?.title || '—'}
+                  </Text>
+                  {submittedLabel(item.created_at) ? <Text style={styles.submitted}>{submittedLabel(item.created_at)}</Text> : null}
+                </Pressable>
+              );
+            }}
+            showsVerticalScrollIndicator={false}
+          />
+        )}
+
+        <Modal animationType="slide" onRequestClose={closeReview} transparent visible={reviewEntry !== null}>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.backdrop}>
+            <View accessibilityViewIsModal style={styles.sheet}>
+              <View style={styles.sheetHeader}>
+                <Text accessibilityRole="header" style={styles.sheetTitle}>
+                  Registration
                 </Text>
-              </Pressable>
-            ))}
-          </View>
+                <Pressable accessibilityLabel="Close" accessibilityRole="button" hitSlop={8} onPress={closeReview} style={styles.close}>
+                  <Text style={styles.closeText}>✕</Text>
+                </Pressable>
+              </View>
+              {reviewEntry ? (
+                <>
+                  <View style={styles.cardHeader}>
+                    <Avatar colorSeed={review?.index} name={reviewEntry.user?.name} photoUrl={reviewEntry.user?.photo_url} size={56} />
+                    <View style={styles.personInfo}>
+                      <Text style={styles.name}>{reviewEntry.user?.name || 'Closed account'}</Text>
+                      <StatusBadge status={reviewEntry.approval_status} />
+                    </View>
+                  </View>
+                  <Detail label="Email" value={reviewEntry.user?.email} />
+                  <Detail label="Ticket reference" value={reviewEntry.ticket_reference} />
+                  <Detail label="Conference" value={reviewEntry.conference?.title} />
 
-          {loading ? (
-            <View style={styles.emptyState}>
-              <Text style={styles.emptyText}>Loading registrations...</Text>
+                  {isClosedAccount(reviewEntry) ? (
+                    <Banner tone="info" message="This account has been closed. The registration is kept for the record and can no longer be reviewed." />
+                  ) : (
+                    <>
+                      <TextField
+                        helper="Optional. Stored with the decision for other administrators."
+                        label="Remarks"
+                        maxLength={1000}
+                        multiline
+                        onChangeText={setRemarks}
+                        value={remarks}
+                      />
+                      {reviewError ? <Banner tone="error" message={reviewError} /> : null}
+                      <View style={styles.actions}>
+                        {reviewEntry.approval_status !== 'rejected' ? (
+                          <Button
+                            disabled={submitting !== null}
+                            label="Reject"
+                            loading={submitting === 'rejected'}
+                            onPress={() => void decide('rejected')}
+                            style={styles.action}
+                            variant="destructive"
+                          />
+                        ) : null}
+                        {reviewEntry.approval_status !== 'approved' ? (
+                          <Button
+                            disabled={submitting !== null}
+                            label="Approve"
+                            loading={submitting === 'approved'}
+                            onPress={() => void decide('approved')}
+                            style={styles.action}
+                          />
+                        ) : null}
+                      </View>
+                    </>
+                  )}
+                </>
+              ) : null}
             </View>
-          ) : null}
-          {listError ? (
-            <View style={styles.emptyState}>
-              <Text style={[styles.emptyText, { color: '#D92D3A' }]}>{listError}</Text>
-            </View>
-          ) : null}
+          </KeyboardAvoidingView>
+        </Modal>
 
-          {visibleEntries.map((entry, index) => (
-            <WatchlistCard
-              key={entry.id}
-              entry={entry}
-              color={AVATAR_COLORS[index % AVATAR_COLORS.length]}
-              busy={busyId === entry.id}
-              onReview={(status) => review(entry, status)}
-            />
-          ))}
-          {!loading && !listError && visibleEntries.length === 0 ? (
-            <View style={styles.emptyState}>
-              <Text style={styles.emptyText}>No {activeFilter} entries.</Text>
-            </View>
-          ) : null}
-        </ScrollView>
-        <AdminBottomNav active="people" />
+        {variant === 'superadmin' ? <SuperAdminTabBar activeTab="People" /> : <AdminBottomNav active="people" />}
       </SafeAreaView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#F7F8FC' },
-  safeArea: { flex: 1 },
-  header: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FFF', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#E4E8EF' },
-  headerTitle: { fontSize: 13, fontWeight: '800', color: '#1D2639' },
-  backButton: { width: 44, alignItems: 'center', justifyContent: 'center' },
-  headerSpacer: { width: 44 },
-  content: { padding: 12, paddingBottom: 72 },
-  titleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  title: { fontSize: 23, fontWeight: '800', color: '#1D2639' },
-  subtitle: { fontSize: 10, color: '#718098', marginTop: 3 },
-  filterRow: { height: 31, marginTop: 10, marginBottom: 10, padding: 3, borderRadius: 8, backgroundColor: '#E9EDF3', flexDirection: 'row', justifyContent: 'space-between' },
-  filterButton: { flex: 1, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
-  activeFilter: { backgroundColor: '#FFF' },
-  activeFilterText: { color: '#253046', fontWeight: '800' },
-  filter: { fontSize: 9, color: '#60718A' },
-  card: { marginBottom: 11, borderRadius: 13, padding: 12, backgroundColor: '#FFF', shadowColor: '#34425D', shadowOpacity: 0.07, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 2 },
-  cardHeader: { flexDirection: 'row', alignItems: 'center' },
-  avatar: { height: 34, width: 34, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { color: '#FFF', fontSize: 11, fontWeight: '800' },
-  personInfo: { marginLeft: 9, flex: 1 },
-  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  name: { fontSize: 11, fontWeight: '800', color: '#253046' },
-  statusBadge: { fontSize: 8, textTransform: 'capitalize', fontWeight: '800', color: '#FFF', paddingHorizontal: 6, paddingVertical: 3, borderRadius: 7, overflow: 'hidden' },
-  pending: { backgroundColor: '#E98200' },
-  approved: { backgroundColor: '#00A878' },
-  rejected: { backgroundColor: '#E92A2A' },
-  role: { fontSize: 9, color: '#65758C', marginTop: 3 },
-  divider: { height: StyleSheet.hairlineWidth, backgroundColor: '#E5E9F0', marginVertical: 10 },
-  detail: { fontSize: 9, color: '#44536A', marginBottom: 6 },
-  link: { fontSize: 9, color: '#7140E5', marginBottom: 8 },
-  submitted: { fontSize: 8, color: '#708098' },
-  actionRow: { flexDirection: 'row', gap: 8, marginTop: 10 },
-  approve: { flex: 1, height: 30, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: '#00A878' },
-  reject: { flex: 1, height: 30, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: '#E92A2A' },
-  busy: { opacity: 0.6 },
-  actionText: { fontSize: 10, fontWeight: '800', color: '#FFF' },
-  emptyState: { paddingVertical: 30, alignItems: 'center' },
-  emptyText: { fontSize: 11, color: '#718098' },
+  screen: { flex: 1, backgroundColor: colors.background },
+  flex: { flex: 1 },
+  top: { paddingHorizontal: layout.screenPadding, paddingTop: spacing.md },
+  subtitle: { ...typography.secondary, marginBottom: spacing.md },
+  filterRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.md },
+  filterButton: {
+    flex: 1,
+    minHeight: touchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.xs,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  filterButtonActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  filterText: { fontSize: 13, lineHeight: 18, fontWeight: '700', color: colors.textSecondary },
+  filterTextActive: { color: colors.onPrimary },
+  list: { flexGrow: 1, paddingHorizontal: layout.screenPadding, paddingBottom: spacing.xxl },
+  card: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.lg, marginBottom: spacing.md, ...elevation.card },
+  pressed: { opacity: 0.8 },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginBottom: spacing.md },
+  personInfo: { flex: 1, gap: 2, alignItems: 'flex-start' },
+  name: { ...typography.bodyStrong, fontSize: 16 },
+  email: { ...typography.secondary },
+  cardMeta: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, flexWrap: 'wrap' },
+  badge: { borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 3 },
+  badgeText: { fontSize: 12, lineHeight: 16, fontWeight: '700' },
+  ticket: { ...typography.secondary, color: colors.textSecondary, flexShrink: 1 },
+  conference: { ...typography.secondary, marginTop: spacing.sm },
+  submitted: { ...typography.caption, marginTop: 2 },
+  backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(16, 26, 48, 0.55)' },
+  sheet: {
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: radius.xl,
+    borderTopRightRadius: radius.xl,
+    padding: spacing.lg,
+    paddingBottom: spacing.xxl,
+  },
+  sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.md },
+  sheetTitle: { ...typography.sectionTitle },
+  close: { width: touchTarget, height: touchTarget, alignItems: 'center', justifyContent: 'center' },
+  closeText: { fontSize: 18, color: colors.text },
+  detailRow: { paddingVertical: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.divider },
+  detailLabel: { ...typography.caption, marginBottom: 2 },
+  detailValue: { ...typography.body },
+  actions: { flexDirection: 'row', gap: spacing.md },
+  action: { flex: 1 },
 });

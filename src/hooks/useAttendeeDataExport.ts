@@ -1,71 +1,53 @@
-import { useCallback, useState } from 'react';
-import { Alert, Platform } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { adminApi, errorMessage } from '../services/api';
+import { REPORT_NAME, saveAndShareFile } from '../services/fileShare';
+import { notify } from '../utils/dialogs';
+
+/**
+ * Attendee CSV export for staff.
+ *
+ * The export contains personal data, so its contents are never logged; the file is written to the
+ * app cache and handed to the system share sheet for the staff member to store deliberately.
+ */
 export function useAttendeeDataExport(token?: string) {
   const [isExporting, setIsExporting] = useState(false);
   const [isConfirmationVisible, setIsConfirmationVisible] = useState(false);
+  const exportingRef = useRef(false);
+
+  const activeToken = useRef(token);
+  useEffect(() => {
+    activeToken.current = token;
+    return () => { activeToken.current = undefined; };
+  }, [token]);
 
   const exportData = useCallback(async () => {
-    if (!token) {
-      Alert.alert('Authentication Error', 'Please sign in again.');
-      return;
-    }
-
+    if (!token || exportingRef.current) return;
+    exportingRef.current = true;
     setIsExporting(true);
     try {
-      const endpoint = process.env.EXPO_PUBLIC_ADMIN_ATTENDEES_EXPORT_URL
-        || 'https://api.lifesciencesdreamin.com/api/admin/reports/attendees/export';
-      const response = await fetch(endpoint, {
-        headers: { Accept: 'text/csv', Authorization: `Bearer ${token}` },
+      const { bytes } = await adminApi.attendeeExport(token);
+      if (activeToken.current !== token) return;
+      if (bytes.length === 0) throw new Error('The export is empty.');
+      const outcome = await saveAndShareFile({
+        bytes,
+        fileName: REPORT_NAME,
+        mimeType: 'text/csv',
+        uti: 'public.comma-separated-values-text',
+        dialogTitle: 'Export Attendee Report',
       });
-
-      if (!response.ok) throw new Error(`Export failed (${response.status})`);
-
-      const contentType = response.headers.get('content-type') || '';
-      if (response.url.includes('/login') || contentType.includes('text/html')) {
-        throw new Error('Your session has expired. Please sign in again and retry the export.');
-      }
-
-      const csvText = await response.text();
-      if (!csvText) throw new Error('Export returned empty data.');
-
-      if (Platform.OS === 'web') {
-        const url = window.URL.createObjectURL(new Blob([csvText], { type: 'text/csv;charset=utf-8;' }));
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = 'attendees-report.csv';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        window.URL.revokeObjectURL(url);
-        Alert.alert('Export Complete', 'Attendee report downloaded.');
-        return;
-      }
-
-      const FileSystem = await import('expo-file-system/legacy');
-      const Sharing = await import('expo-sharing');
-      const fileUri = `${FileSystem.cacheDirectory}attendees-report.csv`;
-      await FileSystem.writeAsStringAsync(fileUri, csvText, { encoding: 'utf8' });
-
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: 'text/csv',
-          dialogTitle: 'Export Attendee Report',
-          UTI: 'public.comma-separated-values-text',
-        });
-      } else {
-        Alert.alert('Export Complete', `File saved at:\n${fileUri}`);
-      }
+      if (outcome === 'saved') notify('Export complete', 'The attendee report was saved.');
     } catch (error) {
-      Alert.alert('Export Failed', error instanceof Error ? error.message : 'Unable to export attendee data.');
+      notify('Export failed', errorMessage(error, 'Unable to export attendee data.'));
     } finally {
+      exportingRef.current = false;
       setIsExporting(false);
     }
   }, [token]);
 
   const confirmExport = useCallback(() => {
-    if (!isExporting) setIsConfirmationVisible(true);
-  }, [isExporting]);
+    if (!exportingRef.current) setIsConfirmationVisible(true);
+  }, []);
 
   const cancelExport = useCallback(() => setIsConfirmationVisible(false), []);
   const startExport = useCallback(() => {

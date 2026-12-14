@@ -1,27 +1,216 @@
-// import { SymbolView } from 'expo-symbols';
-// import { useMemo, useState } from 'react';
-// import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-
-// export type Person = { initials: string; name: string; role: string; company: string; color: string; saved?: boolean };
-// export const people: Person[] = [{ initials:'SC',name:'Sarah Chen',role:'Cloud Architect',company:'Microsoft',color:'#7C3AED' },{ initials:'JR',name:'James Rodriguez',role:'DevOps Lead',company:'Amazon Web Services',color:'#00A878',saved:true },{ initials:'PP',name:'Priya Patel',role:'Chief Technology Officer',company:'CloudNative Inc.',color:'#E98200' },{ initials:'MW',name:'Michael Wong',role:'Solutions Architect',company:'Google Cloud',color:'#8B55ED',saved:true },{ initials:'ED',name:'Emily Davis',role:'Platform Engineer',company:'Salesforce',color:'#E51D47' },{ initials:'DK',name:'David Kim',role:'Security Engineer',company:'Palo Alto Networks',color:'#E3302D',saved:true }];
-
-// export default function PeopleDirectory({ data = people }: { data?: Person[] }) { const [query,setQuery]=useState(''); const matches=useMemo(()=>{const search=query.trim().toLowerCase();return data.filter(p=>[p.initials,p.name,p.role,p.company].some(v=>v.toLowerCase().includes(search)));},[data,query]); return <View style={s.root}><Text style={s.title}>Attendees</Text><Text style={s.count}>{data.length} registered professionals</Text><View style={s.search}><SymbolView name={{ios:'magnifyingglass',android:'search',web:'search'}} size={15} tintColor="#8894A8"/><TextInput value={query} onChangeText={setQuery} placeholder="Search name, company or role" placeholderTextColor="#97A1B2" style={s.input}/>{query?<Pressable onPress={()=>setQuery('')}><Text style={s.clear}>×</Text></Pressable>:null}</View><Text style={s.results}>{matches.length} results</Text><ScrollView contentContainerStyle={s.card}>{matches.map((p,i)=><View key={p.name} style={[s.row,i<matches.length-1&&s.divider]}><View style={[s.avatar,{backgroundColor:p.color}]}><Text style={s.avatarText}>{p.initials}</Text></View><View style={s.info}><Text style={s.name}>{p.name}</Text><Text style={s.role}>{p.role}</Text><Text style={s.role}>{p.company}</Text></View><View style={s.linkedin}><Text style={s.inText}>in</Text></View>{p.saved?<SymbolView name={{ios:'bookmark.fill',android:'bookmark',web:'bookmark'}} size={15} tintColor="#7C3AED"/>:null}</View>)}{!matches.length?<Text style={s.empty}>No attendees found</Text>:null}</ScrollView></View>; }
-// const s=StyleSheet.create({root:{flex:1},title:{fontSize:25,fontWeight:'800',color:'#1E273B'},count:{fontSize:11,color:'#708098',marginTop:4},search:{height:38,marginTop:14,paddingHorizontal:11,flexDirection:'row',alignItems:'center',gap:7,borderRadius:9,backgroundColor:'#FFF'},input:{flex:1,height:'100%',fontSize:11,color:'#29344A'},clear:{fontSize:20,color:'#97A1B2'},results:{marginVertical:8,fontSize:9,fontWeight:'700',color:'#6F8099'},card:{overflow:'hidden',borderRadius:13,backgroundColor:'#FFF'},row:{minHeight:59,paddingHorizontal:12,alignItems:'center',flexDirection:'row',gap:9},divider:{borderBottomWidth:StyleSheet.hairlineWidth,borderColor:'#E7EAF0'},avatar:{width:32,height:32,borderRadius:8,alignItems:'center',justifyContent:'center'},avatarText:{color:'#FFF',fontSize:10,fontWeight:'800'},info:{flex:1},name:{fontSize:11,fontWeight:'800',color:'#233047'},role:{fontSize:9,color:'#62728B',marginTop:2},linkedin:{width:26,height:26,borderRadius:7,alignItems:'center',justifyContent:'center',backgroundColor:'#F0EAFF'},inText:{fontSize:12,fontWeight:'900',color:'#7243E4'},empty:{padding:30,textAlign:'center',color:'#718098'}});
-
-
 import { SymbolView } from 'expo-symbols';
 import { useMemo, useState } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 
-export type Person = { id?: number; initials: string; name: string; role: string; company: string; color: string; saved?: boolean; linkedin?: string };
-export const people: Person[] = [{ initials: 'SC', name: 'Sarah Chen', role: 'Cloud Architect', company: 'Microsoft', color: '#7C3AED' }, { initials: 'JR', name: 'James Rodriguez', role: 'DevOps Lead', company: 'Amazon Web Services', color: '#00A878', saved: true }, { initials: 'PP', name: 'Priya Patel', role: 'Chief Technology Officer', company: 'CloudNative Inc.', color: '#E98200' }, { initials: 'MW', name: 'Michael Wong', role: 'Solutions Architect', company: 'Google Cloud', color: '#8B55ED', saved: true }, { initials: 'ED', name: 'Emily Davis', role: 'Platform Engineer', company: 'Salesforce', color: '#E51D47' }, { initials: 'DK', name: 'David Kim', role: 'Security Engineer', company: 'Palo Alto Networks', color: '#E3302D', saved: true }];
+import Avatar from '../../components/ui/Avatar';
+import LinkedInButton from '../../components/ui/LinkedInButton';
+import StateView from '../../components/ui/StateView';
+import { colors, radius, spacing, touchTarget, typography } from '../../theme/tokens';
 
-type Props = {
-    data?: Person[];
-    loading?: boolean;
-    error?: string;
-    onToggleSave?: (person: Person) => void;
+export type Person = {
+  /** Registration id. */
+  id: number;
+  name: string;
+  role: string;
+  company: string;
+  email?: string | null;
+  phone?: string | null;
+  city?: string | null;
+  state?: string | null;
+  linkedin?: string | null;
+  photoUrl?: string | null;
+  saved?: boolean;
 };
 
-export default function PeopleDirectory({ data = people, loading, error, onToggleSave }: Props) { const [query, setQuery] = useState(''); const matches = useMemo(() => { const search = query.trim().toLowerCase(); return data.filter(p => [p.initials, p.name, p.role, p.company].some(v => (v || '').toLowerCase().includes(search))); }, [data, query]); return <View style={s.root}><Text style={s.title}>Attendees</Text><Text style={s.count}>{data.length} registered professionals</Text><View style={s.search}><SymbolView name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }} size={15} tintColor="#8894A8" /><TextInput value={query} onChangeText={setQuery} placeholder="Search name, company or role" placeholderTextColor="#97A1B2" style={s.input} />{query ? <Pressable onPress={() => setQuery('')}><Text style={s.clear}>×</Text></Pressable> : null}</View><Text style={s.results}>{matches.length} results</Text><ScrollView contentContainerStyle={s.card}>{matches.map((p, i) => <View key={p.id ?? p.name} style={[s.row, i < matches.length - 1 && s.divider]}><View style={[s.avatar, { backgroundColor: p.color }]}><Text style={s.avatarText}>{p.initials}</Text></View><View style={s.info}><Text style={s.name}>{p.name}</Text><Text style={s.role}>{p.role}</Text><Text style={s.role}>{p.company}</Text></View><Pressable accessibilityLabel={`View ${p.name} LinkedIn`} onPress={() => p.linkedin ? Linking.openURL(p.linkedin) : undefined} style={s.linkedin}><Text style={s.inText}>in</Text></Pressable><Pressable accessibilityLabel={p.saved ? `Remove ${p.name} from bookmarks` : `Bookmark ${p.name}`} hitSlop={8} onPress={() => onToggleSave?.(p)}><SymbolView name={{ ios: p.saved ? 'bookmark.fill' : 'bookmark', android: 'bookmark', web: 'bookmark' }} size={15} tintColor={p.saved ? '#7C3AED' : '#B6C0D1'} /></Pressable></View>)}{loading ? <Text style={s.empty}>Loading attendees...</Text> : null}{error ? <Text style={[s.empty, { color: '#D92D3A' }]}>{error}</Text> : null}{!loading && !error && !matches.length ? <Text style={s.empty}>No attendees found</Text> : null}</ScrollView></View>; }
-const s = StyleSheet.create({ root: { flex: 1 }, title: { fontSize: 25, fontWeight: '800', color: '#1E273B' }, count: { fontSize: 11, color: '#708098', marginTop: 4 }, search: { height: 38, marginTop: 14, paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', gap: 7, borderRadius: 9, backgroundColor: '#FFF' }, input: { flex: 1, height: '100%', fontSize: 11, color: '#29344A' }, clear: { fontSize: 20, color: '#97A1B2' }, results: { marginVertical: 8, fontSize: 9, fontWeight: '700', color: '#6F8099' }, card: { overflow: 'hidden', borderRadius: 13, backgroundColor: '#FFF' }, row: { minHeight: 59, paddingHorizontal: 12, alignItems: 'center', flexDirection: 'row', gap: 9 }, divider: { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#E7EAF0' }, avatar: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' }, avatarText: { color: '#FFF', fontSize: 10, fontWeight: '800' }, info: { flex: 1 }, name: { fontSize: 11, fontWeight: '800', color: '#233047' }, role: { fontSize: 9, color: '#62728B', marginTop: 2 }, linkedin: { width: 26, height: 26, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F0EAFF' }, inText: { fontSize: 12, fontWeight: '900', color: '#7243E4' }, empty: { padding: 30, textAlign: 'center', color: '#718098' } });
+type Props = {
+  title?: string;
+  data: Person[];
+  loading?: boolean;
+  refreshing?: boolean;
+  error?: string;
+  onRefresh?: () => void;
+  onRetry?: () => void;
+  emptyTitle?: string;
+  emptyMessage?: string;
+  /** Omit to hide bookmarking (staff views). */
+  onToggleSave?: (person: Person) => void;
+  /** Registration ids with a bookmark request in flight. */
+  savingIds?: ReadonlySet<number>;
+  onSelect?: (person: Person, index: number) => void;
+};
+
+/**
+ * Searchable attendee list. Every person shown comes from the API: the hard-coded sample
+ * attendees this component used to fall back to have been removed.
+ */
+export default function PeopleDirectory({
+  title = 'Attendees',
+  emptyTitle = 'No attendees yet',
+  emptyMessage = 'Approved attendees for this conference will appear here.',
+  data,
+  loading,
+  refreshing,
+  error,
+  onRefresh,
+  onRetry,
+  onToggleSave,
+  savingIds,
+  onSelect,
+}: Props) {
+  const [query, setQuery] = useState('');
+
+  const matches = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    if (!search) return data;
+    return data.filter((person) => [person.name, person.role, person.company].some((value) => value.toLowerCase().includes(search)));
+  }, [data, query]);
+
+  const showInitialLoading = loading && data.length === 0;
+  const showBlockingError = !!error && data.length === 0 && !loading;
+
+  return (
+    <View style={styles.root}>
+      <Text accessibilityRole="header" style={styles.title}>
+        {title}
+      </Text>
+      <Text style={styles.count}>
+        {data.length} attendee{data.length === 1 ? '' : 's'}
+      </Text>
+
+      <View style={styles.search}>
+        <SymbolView name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }} size={18} tintColor={colors.textMuted} />
+        <TextInput
+          accessibilityLabel="Search attendees by name, company or role"
+          autoCapitalize="none"
+          autoCorrect={false}
+          onChangeText={setQuery}
+          placeholder="Search name, company or role"
+          placeholderTextColor={colors.placeholder}
+          returnKeyType="search"
+          style={styles.input}
+          value={query}
+        />
+        {query ? (
+          <Pressable accessibilityLabel="Clear search" accessibilityRole="button" hitSlop={8} onPress={() => setQuery('')} style={styles.clear}>
+            <SymbolView name={{ ios: 'xmark.circle.fill', android: 'cancel', web: 'cancel' }} size={18} tintColor={colors.textMuted} />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {showInitialLoading ? (
+        <StateView kind="loading" message="Loading attendees…" />
+      ) : showBlockingError ? (
+        <StateView kind="error" message={error} onRetry={onRetry} />
+      ) : (
+        <FlatList
+          contentContainerStyle={styles.list}
+          data={matches}
+          keyboardShouldPersistTaps="handled"
+          keyExtractor={(person) => String(person.id)}
+          ListEmptyComponent={
+            query ? (
+              <StateView kind="empty" title="No matches" message="Try a different name, company or role." />
+            ) : (
+              <StateView kind="empty" title={emptyTitle} message={emptyMessage} />
+            )
+          }
+          ItemSeparatorComponent={Separator}
+          refreshControl={
+            onRefresh ? (
+              <RefreshControl colors={[colors.primary]} onRefresh={onRefresh} refreshing={!!refreshing} tintColor={colors.primary} />
+            ) : undefined
+          }
+          renderItem={({ item, index }) => {
+            const busy = savingIds?.has(item.id) ?? false;
+            return (
+              <View style={styles.row}>
+                <Pressable
+                  accessibilityHint={onSelect ? 'Shows attendee details' : undefined}
+                  accessibilityLabel={[item.name, item.role, item.company].filter(Boolean).join(', ')}
+                  accessibilityRole={onSelect ? 'button' : 'text'}
+                  disabled={!onSelect}
+                  onPress={() => onSelect?.(item, index)}
+                  style={styles.identity}
+                >
+                  <Avatar colorSeed={index} name={item.name} photoUrl={item.photoUrl} size={44} />
+                  <View style={styles.info}>
+                    <Text numberOfLines={2} style={styles.name}>
+                      {item.name}
+                    </Text>
+                    {item.role ? (
+                      <Text numberOfLines={1} style={styles.role}>
+                        {item.role}
+                      </Text>
+                    ) : null}
+                    {item.company ? (
+                      <Text numberOfLines={1} style={styles.role}>
+                        {item.company}
+                      </Text>
+                    ) : null}
+                  </View>
+                </Pressable>
+                <LinkedInButton name={item.name} url={item.linkedin} />
+                {onToggleSave ? (
+                  <Pressable
+                    accessibilityLabel={item.saved ? `Remove bookmark for ${item.name}` : `Bookmark ${item.name}`}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: !!item.saved, busy }}
+                    disabled={busy}
+                    hitSlop={6}
+                    onPress={() => onToggleSave(item)}
+                    style={[styles.iconButton, busy && styles.busy]}
+                  >
+                    <SymbolView
+                      name={{
+                        ios: item.saved ? 'bookmark.fill' : 'bookmark',
+                        android: item.saved ? 'bookmark' : 'bookmark_border',
+                        web: item.saved ? 'bookmark' : 'bookmark_border',
+                      }}
+                      size={22}
+                      tintColor={item.saved ? colors.primary : colors.textMuted}
+                    />
+                  </Pressable>
+                ) : null}
+              </View>
+            );
+          }}
+          showsVerticalScrollIndicator={false}
+        />
+      )}
+    </View>
+  );
+}
+
+function Separator() {
+  return <View style={styles.separator} />;
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  title: { ...typography.screenTitle },
+  count: { ...typography.secondary, marginTop: 2 },
+  search: {
+    minHeight: touchTarget + 2,
+    marginTop: spacing.md,
+    marginBottom: spacing.md,
+    paddingLeft: spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  input: { flex: 1, ...typography.body, paddingVertical: spacing.sm },
+  clear: { width: touchTarget, height: touchTarget, alignItems: 'center', justifyContent: 'center' },
+  list: { flexGrow: 1, paddingBottom: spacing.xl, backgroundColor: colors.surface, borderRadius: radius.lg, paddingHorizontal: spacing.md },
+  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingVertical: spacing.sm },
+  identity: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: touchTarget },
+  info: { flex: 1 },
+  name: { ...typography.bodyStrong },
+  role: { ...typography.secondary },
+  iconButton: { width: touchTarget, height: touchTarget, alignItems: 'center', justifyContent: 'center' },
+  busy: { opacity: 0.4 },
+  separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.divider },
+});

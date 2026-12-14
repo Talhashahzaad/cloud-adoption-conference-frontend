@@ -1,11 +1,11 @@
+import * as theme from '../../theme/tokens';
 import * as DocumentPicker from 'expo-document-picker';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SymbolView } from 'expo-symbols';
-import { useCallback, useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -18,31 +18,57 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import SuperAdminTabBar from '../../components/SuperAdminTabBar';
+import DateField from '../../components/ui/DateField';
 import { useAuth } from '../../context/AuthContext';
-import { adminApi, agendaApi, type AgendaItem, type AgendaPayload, type ConferenceInfo, type ConferencePayload, type Ticket } from '../../services/api';
+import { useApiData } from '../../hooks/useApiData';
+import {
+  adminApi,
+  agendaApi,
+  ApiError,
+  errorMessage,
+  fetchAllPages,
+  TICKET_IMPORT_EXTENSIONS,
+  TICKET_IMPORT_MAX_BYTES,
+  XLSX_MIME,
+  type AgendaItem,
+  type AgendaPayload,
+  type ConferenceInfo,
+  type ConferencePayload,
+  type Ticket,
+  type UploadFile,
+} from '../../services/api';
+import { fileSize } from '../../services/multipart';
+import { saveAndShareFile } from '../../services/fileShare';
+import { formatDateOnly, isDateOnly, todayDateOnly } from '../../utils/dates';
+import { confirmAction, notify } from '../../utils/dialogs';
+import { validateConference, type Errors } from '../../utils/validation';
 import AdminBottomNav from './AdminBottomNav';
 
-const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const MIME_BY_EXTENSION: Record<(typeof TICKET_IMPORT_EXTENSIONS)[number], string> = {
+  xlsx: XLSX_MIME,
+  xls: 'application/vnd.ms-excel',
+  csv: 'text/csv',
+};
 
-// Alert.alert is a no-op on react-native-web, so route through the browser dialogs there.
-function notify(title: string, message: string) {
-  if (Platform.OS === 'web') {
-    (globalThis as any).alert(`${title}\n\n${message}`);
-  } else {
-    Alert.alert(title, message);
-  }
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function confirmDestructive(title: string, message: string, confirmLabel: string, onConfirm: () => void) {
-  if (Platform.OS === 'web') {
-    if ((globalThis as any).confirm(`${title}\n\n${message}`)) onConfirm();
-  } else {
-    Alert.alert(title, message, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: confirmLabel, style: 'destructive', onPress: onConfirm },
-    ]);
-  }
+/** Row-level messages from a rejected import, in spreadsheet order, plus any file-level messages. */
+function importErrorLines(error: ApiError): string[] {
+  const entries = Object.entries(error.fieldErrors);
+  const rowNumber = (key: string) => {
+    const match = /rows\.(\d+)/.exec(key);
+    return match ? Number(match[1]) : -1;
+  };
+  entries.sort(([a], [b]) => rowNumber(a) - rowNumber(b));
+  const lines = entries.flatMap(([, messages]) => messages);
+  return Array.from(new Set(lines));
 }
+
+type ImportReport = { title: string; summary: string; lines: string[] };
 
 const EMPTY_FORM = {
   title: '',
@@ -79,12 +105,8 @@ type ConferenceCardProps = {
 
 function ConferenceCard({ conference, onEdit, onDelete, onToggleStatus, onUploadTickets, onViewTickets, onManageAgenda, uploading }: ConferenceCardProps) {
   const active = conference.status === 'active';
-  const accentColor = active ? '#00A878' : '#718098';
-  const dateLabel = conference.conference_date
-    ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(
-      new Date(`${conference.conference_date}T00:00:00`),
-    )
-    : '—';
+  const accentColor = active ? theme.colors.success : theme.colors.textMuted;
+  const dateLabel = formatDateOnly(conference.conference_date);
   const location = [conference.venue_name, conference.venue_city, conference.venue_state].filter(Boolean).join(' · ') || '—';
 
   return (
@@ -100,27 +122,27 @@ function ConferenceCard({ conference, onEdit, onDelete, onToggleStatus, onUpload
             accessibilityLabel={`Manage agenda for ${conference.title}`}
             accessibilityRole="button"
             onPress={onManageAgenda}
-            style={styles.iconAction}
+            hitSlop={5} style={styles.iconAction}
           >
             <SymbolView
               name={{ ios: 'list.bullet', android: 'list', web: 'list' }}
-              size={14}
-              tintColor="#7C3AED"
+              size={16}
+              tintColor={theme.colors.primary}
             />
           </Pressable>
           <Pressable
             accessibilityLabel={`Upload tickets for ${conference.title}`}
             accessibilityRole="button"
             onPress={onUploadTickets}
-            style={styles.iconAction}
+            hitSlop={5} style={styles.iconAction}
           >
             {uploading ? (
-              <ActivityIndicator size="small" color="#7C3AED" />
+              <ActivityIndicator size="small" color={theme.colors.primary} />
             ) : (
               <SymbolView
                 name={{ ios: 'square.and.arrow.up', android: 'upload', web: 'upload' }}
                 size={14}
-                tintColor="#7C3AED"
+                tintColor={theme.colors.primary}
               />
             )}
           </Pressable>
@@ -128,11 +150,11 @@ function ConferenceCard({ conference, onEdit, onDelete, onToggleStatus, onUpload
             accessibilityLabel={`View tickets for ${conference.title}`}
             accessibilityRole="button"
             onPress={onViewTickets}
-            style={styles.iconAction}
+            hitSlop={5} style={styles.iconAction}
           >
             <SymbolView
               name={{ ios: 'eye', android: 'visibility', web: 'visibility' }}
-              size={14}
+              size={16}
               tintColor="#2563EB"
             />
           </Pressable>
@@ -140,23 +162,23 @@ function ConferenceCard({ conference, onEdit, onDelete, onToggleStatus, onUpload
             accessibilityLabel={`Edit ${conference.title}`}
             accessibilityRole="button"
             onPress={onEdit}
-            style={styles.iconAction}
+            hitSlop={5} style={styles.iconAction}
           >
             <SymbolView
               name={{ ios: 'square.and.pencil', android: 'edit', web: 'edit' }}
-              size={14}
-              tintColor="#7C3AED"
+              size={16}
+              tintColor={theme.colors.primary}
             />
           </Pressable>
           <Pressable
             accessibilityLabel={`Delete ${conference.title}`}
             accessibilityRole="button"
             onPress={onDelete}
-            style={styles.deleteAction}
+            hitSlop={5} style={styles.deleteAction}
           >
             <SymbolView
               name={{ ios: 'trash', android: 'delete', web: 'delete' }}
-              size={14}
+              size={16}
               tintColor="#F05262"
             />
           </Pressable>
@@ -168,7 +190,7 @@ function ConferenceCard({ conference, onEdit, onDelete, onToggleStatus, onUpload
         <SymbolView
           name={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }}
           size={11}
-          tintColor="#65758C"
+          tintColor={theme.colors.textMuted}
         />
         <Text style={styles.detailText}>{dateLabel}</Text>
       </View>
@@ -176,7 +198,7 @@ function ConferenceCard({ conference, onEdit, onDelete, onToggleStatus, onUpload
         <SymbolView
           name={{ ios: 'mappin.and.ellipse', android: 'location_on', web: 'location_on' }}
           size={11}
-          tintColor="#65758C"
+          tintColor={theme.colors.textMuted}
         />
         <Text style={styles.detailText}>{location}</Text>
       </View>
@@ -184,10 +206,10 @@ function ConferenceCard({ conference, onEdit, onDelete, onToggleStatus, onUpload
       <View style={styles.divider} />
       <View style={styles.stats}>
         <Text style={styles.statValue}>
-          {conference.active_start_date || '—'} <Text style={styles.statLabel}>Active From</Text>
+          {formatDateOnly(conference.active_start_date)} <Text style={styles.statLabel}>Active From</Text>
         </Text>
         <Text style={styles.statValue}>
-          {conference.active_end_date || '—'} <Text style={styles.statLabel}>Active Until</Text>
+          {formatDateOnly(conference.active_end_date)} <Text style={styles.statLabel}>Active Until</Text>
         </Text>
       </View>
     </View>
@@ -200,42 +222,71 @@ function FormField({
   onChangeText,
   placeholder,
   multiline,
+  error,
+  keyboardType,
+  autoCapitalize = 'sentences',
 }: {
   label: string;
   value: string;
   onChangeText: (v: string) => void;
   placeholder?: string;
   multiline?: boolean;
+  error?: string;
+  keyboardType?: 'default' | 'url';
+  autoCapitalize?: 'none' | 'sentences' | 'words';
 }) {
   return (
     <View style={styles.formField}>
-      <Text style={styles.formLabel}>{label}</Text>
+      <Text style={styles.formLabel}>
+        {label}
+        <Text style={styles.requiredMark} accessibilityLabel=", required"> *</Text>
+      </Text>
       <TextInput
-        autoCapitalize="none"
+        accessibilityLabel={`${label}, required`}
+        accessibilityHint={error}
+        autoCapitalize={autoCapitalize}
+        autoCorrect={keyboardType !== 'url'}
+        keyboardType={keyboardType}
         multiline={multiline}
         onChangeText={onChangeText}
         placeholder={placeholder}
-        placeholderTextColor="#9CA5B5"
-        style={[styles.formInput, multiline && styles.formInputMultiline]}
+        placeholderTextColor="#8A93A3"
+        style={[styles.formInput, multiline && styles.formInputMultiline, !!error && styles.formInputError]}
         value={value}
       />
+      {error ? (
+        <Text accessibilityRole="alert" style={styles.fieldError}>
+          {error}
+        </Text>
+      ) : null}
     </View>
   );
 }
 
-export default function AdminEventsScreen() {
+type Props = { variant?: 'admin' | 'superadmin' };
+
+/**
+ * Conference, ticket and agenda management. Admin and Super Admin share this screen
+ * (both roles are authorised for these endpoints); only the bottom navigation differs.
+ */
+export default function AdminEventsScreen({ variant = 'admin' }: Props) {
   const router = useRouter();
+  const homeRoute = variant === 'superadmin' ? '/superadmin-dashboard' : '/admin-dashboard';
   const { user } = useAuth();
-  const [conferences, setConferences] = useState<ConferenceInfo[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [listError, setListError] = useState('');
 
   const [formVisible, setFormVisible] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [formError, setFormError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Errors<keyof typeof EMPTY_FORM>>({});
   const [saving, setSaving] = useState(false);
   const [uploadingId, setUploadingId] = useState<number | null>(null);
+  const [uploadingName, setUploadingName] = useState('');
+  const [importReport, setImportReport] = useState<ImportReport | null>(null);
+  const [downloadingTemplate, setDownloadingTemplate] = useState(false);
+  const [ticketTotal, setTicketTotal] = useState(0);
+  // Synchronous guards: state updates are async, so a fast double tap could otherwise submit twice.
+  const busyRef = useRef(false);
   const [ticketsConference, setTicketsConference] = useState<ConferenceInfo | null>(null);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [ticketsLoading, setTicketsLoading] = useState(false);
@@ -255,31 +306,27 @@ export default function AdminEventsScreen() {
   const setAgendaField = (key: keyof AgendaPayload) => (value: string) =>
     setAgendaForm((current) => ({ ...current, [key]: value }));
 
-  const setField = (key: keyof typeof EMPTY_FORM) => (value: string) =>
+  const setField = (key: keyof typeof EMPTY_FORM) => (value: string) => {
     setForm((current) => ({ ...current, [key]: value }));
+    setFieldErrors((current) => (current[key] ? { ...current, [key]: undefined } : current));
+  };
 
-  const load = useCallback(async () => {
-    if (!user?.token) return;
-    setLoading(true);
-    try {
-      const res = await adminApi.conferences(user.token);
-      setConferences(res.data || []);
-      setListError('');
-    } catch (e) {
-      setListError(e instanceof Error ? e.message : 'Failed to load conferences.');
-    } finally {
-      setLoading(false);
-    }
-  }, [user?.token]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+  const token = user?.token;
+  const conferenceList = useApiData<ConferenceInfo[]>(
+    token ? async () => (await fetchAllPages((page) => adminApi.conferences(token, page))).items : null,
+    [token],
+  );
+  const conferences = conferenceList.data ?? [];
+  const loading = conferenceList.loading || conferenceList.refreshing;
+  const listError = conferenceList.error;
+  /** Re-reads the list after a change, on pull-to-refresh and on retry. */
+  const load = conferenceList.refresh;
 
   const openCreate = () => {
     setEditingId(null);
     setForm({ ...EMPTY_FORM });
     setFormError('');
+    setFieldErrors({});
     setFormVisible(true);
   };
 
@@ -298,47 +345,31 @@ export default function AdminEventsScreen() {
       status: conference.status === 'inactive' ? 'inactive' : 'active',
     });
     setFormError('');
+    setFieldErrors({});
     setFormVisible(true);
   };
 
-  const validateForm = (): string => {
-    if (
-      !form.title || !form.conference_date || !form.venue_name || !form.venue_address ||
-      !form.venue_city || !form.venue_state || !form.active_start_date ||
-      !form.active_end_date || !form.google_map_url
-    ) {
-      return 'Please fill in all fields — every field is required.';
-    }
-    if (
-      !DATE_PATTERN.test(form.conference_date) ||
-      !DATE_PATTERN.test(form.active_start_date) ||
-      !DATE_PATTERN.test(form.active_end_date)
-    ) {
-      return 'Dates must be in YYYY-MM-DD format (e.g. 2026-09-15).';
-    }
-    if (form.active_end_date < form.active_start_date) {
-      return 'Active End Date cannot be before Active Start Date.';
-    }
-    if (form.conference_date < form.active_start_date) {
-      return 'Conference Date cannot be before Active Start Date.';
-    }
-    if (!/^https?:\/\//.test(form.google_map_url)) {
-      return 'Google Maps link must be a full URL starting with https://';
-    }
-    return '';
-  };
-
   const saveConference = async () => {
-    if (!user?.token) return;
-    const validationError = validateForm();
-    if (validationError) {
-      setFormError(validationError);
+    if (!user?.token || busyRef.current) return;
+    const errors = validateConference(form);
+    setFieldErrors(errors);
+    if (Object.keys(errors).length) {
+      setFormError('Please correct the highlighted fields.');
       return;
     }
+    busyRef.current = true;
     setFormError('');
     setSaving(true);
     try {
-      const payload: ConferencePayload = { ...form };
+      const payload: ConferencePayload = {
+        ...form,
+        title: form.title.trim(),
+        venue_name: form.venue_name.trim(),
+        venue_address: form.venue_address.trim(),
+        venue_city: form.venue_city.trim(),
+        venue_state: form.venue_state.trim(),
+        google_map_url: form.google_map_url.trim(),
+      };
       if (editingId) {
         await adminApi.updateConference(user.token, editingId, payload);
       } else {
@@ -347,176 +378,201 @@ export default function AdminEventsScreen() {
       setFormVisible(false);
       await load();
     } catch (e) {
-      setFormError(e instanceof Error ? e.message : 'Failed to save conference.');
+      if (e instanceof ApiError && e.kind === 'validation') {
+        const serverErrors: Errors<keyof typeof EMPTY_FORM> = {};
+        for (const key of Object.keys(EMPTY_FORM) as (keyof typeof EMPTY_FORM)[]) {
+          const message = e.fieldError(key);
+          if (message) serverErrors[key] = message;
+        }
+        setFieldErrors(serverErrors);
+      }
+      setFormError(errorMessage(e, 'Failed to save conference.'));
     } finally {
+      busyRef.current = false;
       setSaving(false);
     }
   };
 
   const confirmDelete = (conference: ConferenceInfo) => {
-    confirmDestructive(
-      'Delete Conference',
-      `Delete "${conference.title}"? This cannot be undone.`,
-      'Delete',
-      async () => {
-        if (!user?.token) return;
+    confirmAction({
+      title: 'Delete Conference',
+      message: `Delete "${conference.title}"? This cannot be undone.`,
+      confirmLabel: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        if (!user?.token || busyRef.current) return;
+        busyRef.current = true;
         try {
           await adminApi.deleteConference(user.token, conference.id);
           await load();
         } catch (e) {
-          notify('Error', e instanceof Error ? e.message : 'Failed to delete.');
+          notify('Could not delete', errorMessage(e, 'Failed to delete.'));
+        } finally {
+          busyRef.current = false;
         }
       },
-    );
+    });
   };
 
-  const toggleStatus = async (conference: ConferenceInfo) => {
-    if (!user?.token) return;
+  const toggleStatus = (conference: ConferenceInfo) => {
     const next = conference.status === 'active' ? 'inactive' : 'active';
-    try {
-      await adminApi.updateConferenceStatus(user.token, conference.id, next);
-      await load();
-    } catch (e) {
-      notify('Error', e instanceof Error ? e.message : 'Failed to update status.');
-    }
+    // Status controls whether attendees can register, so it is confirmed rather than toggled on a stray tap.
+    confirmAction({
+      title: next === 'active' ? 'Activate conference?' : 'Deactivate conference?',
+      message:
+        next === 'active'
+          ? `"${conference.title}" will accept registrations during its active dates.`
+          : `"${conference.title}" will stop accepting registrations.`,
+      confirmLabel: next === 'active' ? 'Activate' : 'Deactivate',
+      onConfirm: async () => {
+        if (!user?.token || busyRef.current) return;
+        busyRef.current = true;
+        try {
+          await adminApi.updateConferenceStatus(user.token, conference.id, next);
+          await load();
+        } catch (e) {
+          notify('Could not update status', errorMessage(e, 'Failed to update status.'));
+        } finally {
+          busyRef.current = false;
+        }
+      },
+    });
   };
 
-  const uploadTickets = async (conference: ConferenceInfo) => {
+  const loadTickets = async (conference: ConferenceInfo) => {
     if (!user?.token) return;
-    try {
-      const result = await DocumentPicker.getDocumentAsync({
-        type: [
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'application/vnd.ms-excel',
-          'text/csv',
-          'text/comma-separated-values',
-        ],
-        copyToCacheDirectory: true,
-      });
-      if (result.canceled || !result.assets?.length) return;
-      const asset = result.assets[0];
-
-      setUploadingId(conference.id);
-      const res = await adminApi.importTickets(user.token, conference.id, {
-        uri: asset.uri,
-        name: asset.name || 'tickets.xlsx',
-        mimeType: asset.mimeType,
-        webFile: (asset as any).file ?? null,
-      });
-      notify('Success', res.message || 'Tickets imported successfully.');
-    } catch (e) {
-      notify('Upload Failed', e instanceof Error ? e.message : 'Could not import tickets.');
-    } finally {
-      setUploadingId(null);
-    }
-  };
-
-  const openTickets = async (conference: ConferenceInfo) => {
-    setTicketsConference(conference);
-    setTickets([]);
-    setTicketsError('');
-    if (!user?.token) return;
-
+    const token = user.token;
     setTicketsLoading(true);
+    setTicketsError('');
     try {
-      const res = await adminApi.tickets(user.token, conference.id);
-      setTickets(res.data || []);
+      // The endpoint pages 20 at a time; read them all so the list and its count are complete.
+      const result = await fetchAllPages((page) => adminApi.tickets(token, conference.id, page));
+      setTickets(result.items);
+      setTicketTotal(result.total);
     } catch (e) {
-      setTicketsError(e instanceof Error ? e.message : 'Failed to load tickets.');
+      setTicketsError(errorMessage(e, 'Failed to load tickets.'));
     } finally {
       setTicketsLoading(false);
     }
   };
 
+  const openTickets = (conference: ConferenceInfo) => {
+    setTicketsConference(conference);
+    setTickets([]);
+    setTicketTotal(0);
+    void loadTickets(conference);
+  };
 
-  const downloadTicketTemplate = async () => {
-    const endpoint =
-      process.env.EXPO_PUBLIC_ADMIN_TICKET_TEMPLATE_URL ||
-      'https://api.lifesciencesdreamin.com/api/admin/tickets/template';
-
-    if (!user?.token) {
-      notify(
-        'Authentication Required',
-        'Please sign in again to download the template.',
-      );
-      return;
-    }
-
+  const sendImport = async (conference: ConferenceInfo, file: UploadFile) => {
+    if (!user?.token || busyRef.current) return;
+    busyRef.current = true;
+    setUploadingId(conference.id);
+    setUploadingName(file.name);
     try {
-      if (Platform.OS === 'web') {
-        const response = await fetch(endpoint, {
-          method: 'GET',
-          headers: {
-            Accept:
-              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            Authorization: `Bearer ${user.token} `,
-          },
+      const res = await adminApi.importTickets(user.token, conference.id, file);
+      // Show the imported tickets straight away so the result is visible, not just announced.
+      openTickets(conference);
+      notify('Tickets imported', res.message || `${file.name} was imported into "${conference.title}".`);
+    } catch (e) {
+      if (e instanceof ApiError && e.kind === 'validation') {
+        const lines = importErrorLines(e);
+        setImportReport({
+          title: 'Import rejected',
+          summary:
+            lines.length > 0
+              ? `Nothing was imported from ${file.name}. Fix the following and upload the file again.`
+              : `${e.message} Nothing was imported from ${file.name}.`,
+          lines,
         });
-
-        if (!response.ok) {
-          throw new Error(`Template download failed(${response.status})`);
-        }
-
-        const blob = await response.blob();
-        const url = window.URL.createObjectURL(blob);
-        const link = document.createElement('a');
-
-        link.href = url;
-        link.download = 'ticket-import-template.xlsx';
-
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        window.URL.revokeObjectURL(url);
-
-        notify('Success', 'Ticket template downloaded.');
-        return;
-      }
-
-      const { File, Paths } = await import('expo-file-system');
-      const Sharing = await import('expo-sharing');
-
-      const response = await fetch(endpoint, {
-        method: 'GET',
-        headers: {
-          Accept:
-            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          Authorization: `Bearer ${user.token} `,
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error(`Template download failed(${response.status})`);
-      }
-
-      const arrayBuffer = await response.arrayBuffer();
-      const bytes = new Uint8Array(arrayBuffer);
-
-      const file = new File(Paths.cache, 'ticket-import-template.xlsx');
-
-      file.write(bytes);
-
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(file.uri, {
-          mimeType:
-            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          dialogTitle: 'Download Ticket Template',
-          UTI: 'org.openxmlformats.spreadsheetml.sheet',
-        });
+      } else if (e instanceof ApiError && e.kind === 'too_large') {
+        notify(
+          'File too large for the server',
+          `The server refused ${file.name} because of its size, before checking its contents. The app allows files up to ${formatBytes(TICKET_IMPORT_MAX_BYTES)}; if this file is smaller, the hosting upload limit needs to be raised.`,
+        );
       } else {
-        notify('Template Ready', `File saved at: \n${file.uri} `);
+        notify('Upload failed', errorMessage(e, 'Could not import tickets.'));
       }
-    } catch (error) {
-      notify(
-        'Download Failed',
-        error instanceof Error
-          ? error.message
-          : 'Unable to download ticket template.',
-      );
+    } finally {
+      busyRef.current = false;
+      setUploadingId(null);
+      setUploadingName('');
     }
   };
 
+  const uploadTickets = async (conference: ConferenceInfo) => {
+    if (!user?.token || busyRef.current || uploadingId !== null) return;
 
+    busyRef.current = true;
+    let result: DocumentPicker.DocumentPickerResult;
+    try {
+      result = await DocumentPicker.getDocumentAsync({
+        type: [XLSX_MIME, 'application/vnd.ms-excel', 'text/csv', 'text/comma-separated-values'],
+        // A readable file:// copy in the app cache; original provider URIs are not always readable.
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+    } catch {
+      notify('Could not open the file picker', 'Please try again.');
+      return;
+    } finally {
+      busyRef.current = false;
+    }
+    if (result.canceled || !result.assets?.length) return; // cancelling is not an error
+
+    const asset = result.assets[0];
+    const name = asset.name?.trim() || 'tickets.xlsx';
+    const extension = name.includes('.') ? name.split('.').pop()?.toLowerCase() ?? '' : '';
+    const knownExtension = TICKET_IMPORT_EXTENSIONS.find((allowed) => allowed === extension);
+    if (!knownExtension) {
+      notify('Unsupported file', `"${name}" is not a spreadsheet. Choose an .xlsx, .xls or .csv file.`);
+      return;
+    }
+
+    const file: UploadFile = {
+      uri: asset.uri,
+      name,
+      // The type is derived from the extension: pickers report inconsistent or empty MIME types for spreadsheets.
+      mimeType: MIME_BY_EXTENSION[knownExtension],
+      webFile: asset.file ?? null,
+    };
+
+    const size = asset.size ?? fileSize(file);
+    if (size === 0) {
+      notify('Empty file', `"${name}" is empty.`);
+      return;
+    }
+    if (typeof size === 'number' && size > TICKET_IMPORT_MAX_BYTES) {
+      notify('File too large', `"${name}" is ${formatBytes(size)}. The limit is ${formatBytes(TICKET_IMPORT_MAX_BYTES)}.`);
+      return;
+    }
+
+    confirmAction({
+      title: 'Import tickets?',
+      message: `${name}${typeof size === 'number' ? ` (${formatBytes(size)})` : ''}\n\nwill be imported into "${conference.title}".`,
+      confirmLabel: 'Import',
+      onConfirm: () => void sendImport(conference, file),
+    });
+  };
+
+  const downloadTicketTemplate = async () => {
+    if (!user?.token || downloadingTemplate) return;
+    setDownloadingTemplate(true);
+    try {
+      const { bytes } = await adminApi.ticketTemplate(user.token);
+      const outcome = await saveAndShareFile({
+        bytes,
+        fileName: 'ticket-import-template.xlsx',
+        mimeType: XLSX_MIME,
+        uti: 'org.openxmlformats.spreadsheetml.sheet',
+        dialogTitle: 'Ticket Import Template',
+      });
+      if (outcome === 'saved') notify('Template ready', 'The ticket template was saved.');
+    } catch (e) {
+      notify('Download failed', errorMessage(e, 'Unable to download the ticket template.'));
+    } finally {
+      setDownloadingTemplate(false);
+    }
+  };
 
   const openAgenda = async (conference: ConferenceInfo) => {
     setAgendaConference(conference);
@@ -529,7 +585,7 @@ export default function AdminEventsScreen() {
       setAgendas(res.data || []);
       setAgendaListError('');
     } catch (e) {
-      setAgendaListError(e instanceof Error ? e.message : 'Failed to load agenda.');
+      setAgendaListError(errorMessage(e, 'Failed to load agenda.'));
     } finally {
       setAgendaLoading(false);
     }
@@ -557,45 +613,64 @@ export default function AdminEventsScreen() {
   };
 
   const saveAgenda = async () => {
-    if (!user?.token || !agendaConference) return;
+    if (!user?.token || !agendaConference || busyRef.current) return;
     if (
-      !agendaForm.session_name || !agendaForm.presenter || !agendaForm.session_date ||
-      !agendaForm.duration || !agendaForm.place || !agendaForm.room
+      !agendaForm.session_name.trim() || !agendaForm.presenter.trim() || !agendaForm.session_date ||
+      !agendaForm.duration.trim() || !agendaForm.place.trim() || !agendaForm.room.trim()
     ) {
-      setAgendaFormError('Please fill in all fields — every field is required.');
+      setAgendaFormError('Please fill in all fields. Every field is required.');
       return;
     }
-    if (!DATE_PATTERN.test(agendaForm.session_date)) {
-      setAgendaFormError('Session date must be in YYYY-MM-DD format (e.g. 2026-09-15).');
+    if (!isDateOnly(agendaForm.session_date)) {
+      setAgendaFormError('Choose a valid session date.');
       return;
     }
+    busyRef.current = true;
     setAgendaFormError('');
     setAgendaSaving(true);
     try {
+      const payload: AgendaPayload = {
+        session_name: agendaForm.session_name.trim(),
+        presenter: agendaForm.presenter.trim(),
+        session_date: agendaForm.session_date,
+        duration: agendaForm.duration.trim(),
+        place: agendaForm.place.trim(),
+        room: agendaForm.room.trim(),
+      };
       if (editingAgendaId) {
-        await agendaApi.update(user.token, agendaConference.id, editingAgendaId, agendaForm);
+        await agendaApi.update(user.token, agendaConference.id, editingAgendaId, payload);
       } else {
-        await agendaApi.create(user.token, agendaConference.id, agendaForm);
+        await agendaApi.create(user.token, agendaConference.id, payload);
       }
       setAgendaFormVisible(false);
       const res = await agendaApi.list(user.token, agendaConference.id);
       setAgendas(res.data || []);
     } catch (e) {
-      setAgendaFormError(e instanceof Error ? e.message : 'Failed to save session.');
+      setAgendaFormError(errorMessage(e, 'Failed to save session.'));
     } finally {
+      busyRef.current = false;
       setAgendaSaving(false);
     }
   };
 
   const deleteAgenda = (agenda: AgendaItem) => {
-    confirmDestructive('Delete Session', `Delete "${agenda.session_name}"?`, 'Delete', async () => {
-      if (!user?.token || !agendaConference) return;
-      try {
-        await agendaApi.remove(user.token, agendaConference.id, agenda.id);
-        setAgendas((current) => current.filter((a) => a.id !== agenda.id));
-      } catch (e) {
-        notify('Error', e instanceof Error ? e.message : 'Failed to delete session.');
-      }
+    confirmAction({
+      title: 'Delete Session',
+      message: `Delete "${agenda.session_name}"?`,
+      confirmLabel: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        if (!user?.token || !agendaConference || busyRef.current) return;
+        busyRef.current = true;
+        try {
+          await agendaApi.remove(user.token, agendaConference.id, agenda.id);
+          setAgendas((current) => current.filter((a) => a.id !== agenda.id));
+        } catch (e) {
+          notify('Could not delete', errorMessage(e, 'Failed to delete session.'));
+        } finally {
+          busyRef.current = false;
+        }
+      },
     });
   };
 
@@ -607,17 +682,17 @@ export default function AdminEventsScreen() {
           <Pressable
             accessibilityLabel="Go back"
             accessibilityRole="button"
-            onPress={() => router.replace('/admin-dashboard')}
+            onPress={() => router.replace(homeRoute)}
             hitSlop={10}
             style={styles.backButton}
           >
-            <SymbolView name={{ ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back' }} size={19} tintColor="#253046" />
+            <SymbolView name={{ ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back' }} size={19} tintColor={theme.colors.text} />
           </Pressable>
           <Text style={styles.headerTitle}>Conferences</Text>
           <View style={styles.headerSpacer} />
         </View>
 
-        <ScrollView refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#7C3AED" colors={["#7C3AED"]} />} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <ScrollView refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor={theme.colors.primary} colors={["#7C3AED"]} />} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
           <View style={styles.titleRow}>
             <View>
               <Text style={styles.title}>Conferences</Text>
@@ -626,9 +701,9 @@ export default function AdminEventsScreen() {
               </Text>
             </View>
             <View style={styles.topActions}>
-              <Pressable accessibilityLabel="Download ticket template" onPress={() => void downloadTicketTemplate()} style={styles.templateButton}>
+              <Pressable accessibilityLabel="Download ticket template" accessibilityRole="button" accessibilityState={{ busy: downloadingTemplate }} disabled={downloadingTemplate} onPress={() => void downloadTicketTemplate()} style={[styles.templateButton, downloadingTemplate && styles.dimmed]}>
                 <SymbolView name={{ ios: 'arrow.down.doc', android: 'download', web: 'download' }} size={11} tintColor="#7040DF" />
-                <Text style={styles.agendaText}>Download Template</Text>
+                <Text style={styles.agendaText}>{downloadingTemplate ? 'Downloading…' : 'Download Template'}</Text>
               </Pressable>
               <Pressable accessibilityLabel="Create new conference" accessibilityRole="button" onPress={openCreate} style={styles.newButton}>
                 <Text style={styles.newText}>＋ New</Text>
@@ -636,8 +711,23 @@ export default function AdminEventsScreen() {
             </View>
           </View>
 
-          {loading ? <Text style={styles.stateText}>Loading conferences...</Text> : null}
-          {listError ? <Text style={[styles.stateText, { color: '#D92D3A' }]}>{listError}</Text> : null}
+          {uploadingId !== null ? (
+            <View accessibilityLiveRegion="polite" accessibilityRole="progressbar" style={styles.uploadBanner}>
+              <ActivityIndicator color={theme.colors.primary} />
+              <Text numberOfLines={2} style={styles.uploadText}>
+                Uploading {uploadingName}…
+              </Text>
+            </View>
+          ) : null}
+          {loading && !conferences.length ? <Text style={styles.stateText}>Loading conferences...</Text> : null}
+          {listError ? (
+            <View style={styles.errorBlock}>
+              <Text accessibilityRole="alert" style={[styles.stateText, styles.errorText]}>{listError}</Text>
+              <Pressable accessibilityRole="button" onPress={() => void load()} style={styles.retryButton}>
+                <Text style={styles.retryText}>Try Again</Text>
+              </Pressable>
+            </View>
+          ) : null}
           {!loading && !listError && !conferences.length ? (
             <Text style={styles.stateText}>No conferences yet. Tap ＋ New to create one.</Text>
           ) : null}
@@ -667,15 +757,15 @@ export default function AdminEventsScreen() {
                 </Pressable>
               </View>
               <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-                <FormField label="Conference Name" value={form.title} onChangeText={setField('title')} placeholder="Cloud Adoption Summit 2026" />
-                <FormField label="Conference Date" value={form.conference_date} onChangeText={setField('conference_date')} placeholder="YYYY-MM-DD" />
-                <FormField label="Venue Name" value={form.venue_name} onChangeText={setField('venue_name')} placeholder="Hyatt Regency" />
-                <FormField label="Venue Address" value={form.venue_address} onChangeText={setField('venue_address')} placeholder="5 Embarcadero Center" multiline />
-                <FormField label="Venue City" value={form.venue_city} onChangeText={setField('venue_city')} placeholder="San Francisco" />
-                <FormField label="Venue State" value={form.venue_state} onChangeText={setField('venue_state')} placeholder="CA" />
-                <FormField label="Active Start Date" value={form.active_start_date} onChangeText={setField('active_start_date')} placeholder="YYYY-MM-DD (1 month before)" />
-                <FormField label="Active End Date" value={form.active_end_date} onChangeText={setField('active_end_date')} placeholder="YYYY-MM-DD (1 month after)" />
-                <FormField label="Google Maps Link" value={form.google_map_url} onChangeText={setField('google_map_url')} placeholder="https://maps.google.com/..." />
+                <FormField label="Conference Name" value={form.title} onChangeText={setField('title')} placeholder="Cloud Adoption Summit 2026" error={fieldErrors.title} autoCapitalize="words" />
+                <DateField label="Conference Date" required value={form.conference_date} onChange={setField('conference_date')} error={fieldErrors.conference_date} minimumDate={form.active_start_date || undefined} />
+                <FormField label="Venue Name" value={form.venue_name} onChangeText={setField('venue_name')} placeholder="Hyatt Regency" error={fieldErrors.venue_name} autoCapitalize="words" />
+                <FormField label="Venue Address" value={form.venue_address} onChangeText={setField('venue_address')} placeholder="5 Embarcadero Center" multiline error={fieldErrors.venue_address} />
+                <FormField label="Venue City" value={form.venue_city} onChangeText={setField('venue_city')} placeholder="San Francisco" error={fieldErrors.venue_city} autoCapitalize="words" />
+                <FormField label="Venue State" value={form.venue_state} onChangeText={setField('venue_state')} placeholder="CA" error={fieldErrors.venue_state} autoCapitalize="words" />
+                <DateField label="Active Start Date" required value={form.active_start_date} onChange={setField('active_start_date')} error={fieldErrors.active_start_date} helper="First day attendees can register (inclusive)." />
+                <DateField label="Active End Date" required value={form.active_end_date} onChange={setField('active_end_date')} error={fieldErrors.active_end_date} minimumDate={form.active_start_date || undefined} helper="Last day attendees can register (inclusive)." />
+                <FormField label="Google Maps Link" value={form.google_map_url} onChangeText={setField('google_map_url')} placeholder="https://maps.google.com/..." error={fieldErrors.google_map_url} keyboardType="url" autoCapitalize="none" />
 
                 <Text style={styles.formLabel}>Status</Text>
                 <View style={styles.statusRow}>
@@ -730,34 +820,34 @@ export default function AdminEventsScreen() {
 
                     {agendaLoading ? <Text style={styles.stateText}>Loading sessions...</Text> : null}
                     {agendaListError ? (
-                      <Text style={[styles.stateText, { color: '#D92D3A' }]}>{agendaListError}</Text>
+                      <Text style={[styles.stateText, { color: theme.colors.danger }]}>{agendaListError}</Text>
                     ) : null}
                     {!agendaLoading && !agendaListError && !agendas.length ? (
                       <Text style={styles.stateText}>No sessions yet. Tap ＋ Add Session.</Text>
                     ) : null}
 
                     {agendas.map((agenda) => (
-                      <View key={agenda.id} style={[styles.card, { borderTopColor: '#7C3AED', marginBottom: 9 }]}>
+                      <View key={agenda.id} style={[styles.card, { borderTopColor: theme.colors.primary, marginBottom: 9 }]}>
                         <View style={styles.cardHeader}>
-                          <Text style={[styles.statusPill, { backgroundColor: '#7C3AED' }]}>
-                            {agenda.session_date}
+                          <Text style={[styles.statusPill, { backgroundColor: theme.colors.primary }]}>
+                            {formatDateOnly(agenda.session_date)}
                           </Text>
                           <View style={styles.cardActions}>
                             <Pressable
                               accessibilityLabel={`Edit ${agenda.session_name}`}
                               onPress={() => openAgendaEdit(agenda)}
-                              style={styles.iconAction}
+                              hitSlop={5} style={styles.iconAction}
                             >
                               <SymbolView
                                 name={{ ios: 'square.and.pencil', android: 'edit', web: 'edit' }}
                                 size={14}
-                                tintColor="#7C3AED"
+                                tintColor={theme.colors.primary}
                               />
                             </Pressable>
                             <Pressable
                               accessibilityLabel={`Delete ${agenda.session_name}`}
                               onPress={() => deleteAgenda(agenda)}
-                              style={styles.deleteAction}
+                              hitSlop={5} style={styles.deleteAction}
                             >
                               <SymbolView
                                 name={{ ios: 'trash', android: 'delete', web: 'delete' }}
@@ -769,15 +859,15 @@ export default function AdminEventsScreen() {
                         </View>
                         <Text style={styles.cardTitle}>{agenda.session_name}</Text>
                         <View style={styles.detailRow}>
-                          <SymbolView name={{ ios: 'person', android: 'person', web: 'person' }} size={11} tintColor="#65758C" />
+                          <SymbolView name={{ ios: 'person', android: 'person', web: 'person' }} size={11} tintColor={theme.colors.textMuted} />
                           <Text style={styles.detailText}>{agenda.presenter}</Text>
                         </View>
                         <View style={styles.detailRow}>
-                          <SymbolView name={{ ios: 'clock', android: 'schedule', web: 'schedule' }} size={11} tintColor="#65758C" />
+                          <SymbolView name={{ ios: 'clock', android: 'schedule', web: 'schedule' }} size={11} tintColor={theme.colors.textMuted} />
                           <Text style={styles.detailText}>{String(agenda.duration)}</Text>
                         </View>
                         <View style={styles.detailRow}>
-                          <SymbolView name={{ ios: 'mappin.and.ellipse', android: 'location_on', web: 'location_on' }} size={11} tintColor="#65758C" />
+                          <SymbolView name={{ ios: 'mappin.and.ellipse', android: 'location_on', web: 'location_on' }} size={11} tintColor={theme.colors.textMuted} />
                           <Text style={styles.detailText}>{[agenda.place, agenda.room].filter(Boolean).join(' · ')}</Text>
                         </View>
                       </View>
@@ -787,7 +877,7 @@ export default function AdminEventsScreen() {
                   <>
                     <FormField label="Session Name" value={agendaForm.session_name} onChangeText={setAgendaField('session_name')} placeholder="Opening Keynote" />
                     <FormField label="Presenter" value={agendaForm.presenter} onChangeText={setAgendaField('presenter')} placeholder="Dr. Angela Morrison" />
-                    <FormField label="Session Date" value={agendaForm.session_date} onChangeText={setAgendaField('session_date')} placeholder="YYYY-MM-DD (today or later)" />
+                    <DateField label="Session Date" required value={agendaForm.session_date} onChange={setAgendaField('session_date')} minimumDate={editingAgendaId ? undefined : todayDateOnly()} helper={editingAgendaId ? undefined : 'New sessions must be dated today or later.'} />
                     <FormField label="Duration" value={agendaForm.duration} onChangeText={setAgendaField('duration')} placeholder="60 min" />
                     <FormField label="Place" value={agendaForm.place} onChangeText={setAgendaField('place')} placeholder="Hyatt Regency SF" />
                     <FormField label="Room" value={agendaForm.room} onChangeText={setAgendaField('room')} placeholder="Main Hall" />
@@ -800,7 +890,7 @@ export default function AdminEventsScreen() {
                       </Text>
                     </Pressable>
                     <Pressable onPress={() => setAgendaFormVisible(false)} style={[styles.saveButton, { backgroundColor: '#EFF1F7', marginTop: -10 }]}>
-                      <Text style={[styles.saveText, { color: '#64748B' }]}>Back to Sessions</Text>
+                      <Text style={[styles.saveText, { color: theme.colors.textMuted }]}>Back to Sessions</Text>
                     </Pressable>
                   </>
                 )}
@@ -820,7 +910,7 @@ export default function AdminEventsScreen() {
               <View style={styles.modalHeader}>
                 <View>
                   <Text style={styles.modalTitle} numberOfLines={1}>Tickets · {ticketsConference?.title}</Text>
-                  {!ticketsLoading && !ticketsError ? <Text style={styles.ticketCount}>{tickets.length} ticket{tickets.length === 1 ? '' : 's'}</Text> : null}
+                  {!ticketsLoading && !ticketsError ? <Text style={styles.ticketCount}>{ticketTotal} ticket{ticketTotal === 1 ? '' : 's'}</Text> : null}
                 </View>
                 <Pressable accessibilityLabel="Close tickets" onPress={() => setTicketsConference(null)} hitSlop={10}>
                   <Text style={styles.modalClose}>✕</Text>
@@ -829,7 +919,7 @@ export default function AdminEventsScreen() {
 
               <ScrollView showsVerticalScrollIndicator={false}>
                 {ticketsLoading ? <Text style={styles.stateText}>Loading tickets...</Text> : null}
-                {ticketsError ? <Text style={[styles.stateText, { color: '#D92D3A' }]}>{ticketsError}</Text> : null}
+                {ticketsError ? <Text style={[styles.stateText, { color: theme.colors.danger }]}>{ticketsError}</Text> : null}
                 {!ticketsLoading && !ticketsError && !tickets.length ? <Text style={styles.stateText}>No tickets have been imported for this conference yet.</Text> : null}
                 {tickets.map((ticket) => (
                   <View key={ticket.id} style={styles.ticketCard}>
@@ -847,59 +937,88 @@ export default function AdminEventsScreen() {
           </KeyboardAvoidingView>
         </Modal>
 
-        <AdminBottomNav active="events" />
+        <Modal transparent visible={importReport !== null} animationType="fade" onRequestClose={() => setImportReport(null)}>
+          <View style={styles.modalBackdrop}>
+            <View accessibilityViewIsModal style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <Text accessibilityRole="header" style={styles.modalTitle}>{importReport?.title}</Text>
+                <Pressable accessibilityLabel="Close" accessibilityRole="button" onPress={() => setImportReport(null)} hitSlop={10}>
+                  <Text style={styles.modalClose}>✕</Text>
+                </Pressable>
+              </View>
+              <Text style={styles.reportSummary}>{importReport?.summary}</Text>
+              <ScrollView showsVerticalScrollIndicator>
+                {importReport?.lines.map((line, index) => (
+                  <Text key={`${index}-${line}`} selectable style={styles.reportLine}>
+                    • {line}
+                  </Text>
+                ))}
+              </ScrollView>
+              <Pressable accessibilityRole="button" onPress={() => setImportReport(null)} style={styles.saveButton}>
+                <Text style={styles.saveText}>Close</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
+
+        {variant === 'superadmin' ? <SuperAdminTabBar activeTab="Events" /> : <AdminBottomNav active="events" />}
       </SafeAreaView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#F7F8FC' },
+  screen: { flex: 1, backgroundColor: theme.colors.background },
   safeArea: { flex: 1 },
   header: {
-    height: 52,
+    minHeight: 52,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: theme.colors.surface,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#E4E8EF',
+    borderBottomColor: theme.colors.border,
   },
-  headerTitle: { color: '#1E273B', fontSize: 13, fontWeight: '800' },
+  headerTitle: { flexShrink: 1, color: theme.colors.text, fontSize: theme.typography.secondary.fontSize, fontWeight: '800' },
   backButton: { width: 44, alignItems: 'center', justifyContent: 'center' },
   headerSpacer: { width: 44 },
-  content: { padding: 12, paddingBottom: 24 },
+  content: { padding: theme.spacing.md, paddingBottom: theme.spacing.xxl },
+  // Title and actions wrap onto separate lines on narrow screens instead of colliding.
   titleRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 10,
+    gap: 10,
+    marginBottom: theme.spacing.md,
   },
-  title: { color: '#1D2639', fontSize: 23, fontWeight: '800' },
-  subtitle: { color: '#718098', fontSize: 10, marginTop: 3 },
-  topActions: { flexDirection: 'row', gap: 7 }, templateButton: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 8, paddingHorizontal: 9, paddingVertical: 8, backgroundColor: '#F0E9FF' },
+  title: { flexShrink: 1, color: theme.colors.text, fontSize: 23, fontWeight: '800' },
+  subtitle: { flexShrink: 1, color: theme.colors.textMuted, fontSize: theme.typography.caption.fontSize, marginTop: 3 },
+  topActions: { flexDirection: 'row', gap: theme.spacing.sm },
+  templateButton: { minHeight: theme.touchTarget, flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 10, paddingHorizontal: theme.spacing.md, backgroundColor: theme.colors.primarySoft },
   agendaButton: {
     borderRadius: 8,
     paddingHorizontal: 10,
-    paddingVertical: 8,
-    backgroundColor: '#F0E9FF',
+    paddingVertical: theme.spacing.sm,
+    backgroundColor: theme.colors.primarySoft,
   },
-  agendaText: { color: '#7040DF', fontSize: 10, fontWeight: '700' },
+  agendaText: { color: '#7040DF', fontSize: theme.typography.caption.fontSize, fontWeight: '700' },
   newButton: {
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    minHeight: theme.touchTarget,
+    justifyContent: 'center',
+    borderRadius: 10,
+    paddingHorizontal: theme.spacing.lg,
     backgroundColor: '#6D2DE6',
   },
-  newText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
-  stateText: { padding: 20, textAlign: 'center', color: '#718098', fontSize: 11 },
+  newText: { color: theme.colors.surface, fontSize: 14, fontWeight: '800' },
+  stateText: { padding: theme.spacing.xl, textAlign: 'center', color: theme.colors.textMuted, fontSize: theme.typography.secondary.fontSize },
   card: {
     marginBottom: 11,
     borderTopWidth: 4,
-    borderRadius: 12,
+    borderRadius: theme.radius.lg,
     padding: 11,
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#34425D',
+    backgroundColor: theme.colors.surface,
+    shadowColor: theme.colors.textSecondary,
     shadowOpacity: 0.08,
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 2 },
@@ -913,40 +1032,40 @@ const styles = StyleSheet.create({
   statusPill: {
     overflow: 'hidden',
     borderRadius: 8,
-    paddingHorizontal: 8,
+    paddingHorizontal: theme.spacing.sm,
     paddingVertical: 3,
-    color: '#FFFFFF',
-    fontSize: 8,
+    color: theme.colors.surface,
+    fontSize: theme.typography.caption.fontSize,
     fontWeight: '800',
   },
-  cardActions: { flexDirection: 'row', gap: 7 },
+  cardActions: { flexDirection: 'row', gap: 6 },
   iconAction: {
-    width: 25,
-    height: 25,
+    width: 34,
+    height: 34,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 7,
-    backgroundColor: '#F0E9FF',
+    backgroundColor: theme.colors.primarySoft,
   },
   deleteAction: {
-    width: 25,
-    height: 25,
+    width: 34,
+    height: 34,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 7,
-    backgroundColor: '#FFF0F1',
+    backgroundColor: theme.colors.dangerSoft,
   },
-  cardTitle: { color: '#202B40', fontSize: 11, fontWeight: '800', marginTop: 8 },
+  cardTitle: { color: '#202B40', fontSize: theme.typography.secondary.fontSize, fontWeight: '800', marginTop: theme.spacing.sm },
   detailRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 7 },
-  detailText: { color: '#65758C', fontSize: 9 },
+  detailText: { color: theme.colors.textMuted, fontSize: theme.typography.caption.fontSize },
   divider: {
     height: StyleSheet.hairlineWidth,
     marginVertical: 9,
-    backgroundColor: '#E5E9F0',
+    backgroundColor: theme.colors.border,
   },
   stats: { flexDirection: 'row', gap: 18 },
-  statValue: { color: '#1F2A40', fontSize: 11, fontWeight: '800' },
-  statLabel: { color: '#65758C', fontSize: 8, fontWeight: '400' },
+  statValue: { color: '#1F2A40', fontSize: theme.typography.secondary.fontSize, fontWeight: '800' },
+  statLabel: { color: theme.colors.textMuted, fontSize: theme.typography.caption.fontSize, fontWeight: '400' },
   modalBackdrop: {
     flex: 1,
     justifyContent: 'flex-end',
@@ -956,8 +1075,8 @@ const styles = StyleSheet.create({
     maxHeight: '88%',
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
-    padding: 16,
-    backgroundColor: '#FFFFFF',
+    padding: theme.spacing.lg,
+    backgroundColor: theme.colors.surface,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -965,38 +1084,31 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 10,
   },
-  modalTitle: { color: '#1D2639', fontSize: 16, fontWeight: '800' },
-  modalClose: { color: '#64748B', fontSize: 16, fontWeight: '700', padding: 4 },
-  ticketCount: { color: '#718098', fontSize: 11, marginTop: 2 },
-  ticketCard: { borderWidth: 1, borderColor: '#E5E9F0', borderRadius: 10, padding: 12, marginBottom: 9, backgroundColor: '#FBFBFD' },
-  ticketHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  ticketReference: { color: '#202B40', fontSize: 13, fontWeight: '800', flex: 1 },
-  ticketStatus: { overflow: 'hidden', borderRadius: 8, paddingHorizontal: 7, paddingVertical: 3, fontSize: 9, fontWeight: '800', textTransform: 'capitalize' },
+  modalTitle: { color: theme.colors.text, fontSize: 16, fontWeight: '800' },
+  modalClose: { color: theme.colors.textMuted, fontSize: 16, fontWeight: '700', padding: 4 },
+  ticketCount: { color: theme.colors.textMuted, fontSize: theme.typography.secondary.fontSize, marginTop: 2 },
+  ticketCard: { borderWidth: 1, borderColor: theme.colors.border, borderRadius: 10, padding: theme.spacing.md, marginBottom: 9, backgroundColor: '#FBFBFD' },
+  ticketHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.spacing.sm },
+  ticketReference: { color: '#202B40', fontSize: theme.typography.secondary.fontSize, fontWeight: '800', flex: 1 },
+  ticketStatus: { overflow: 'hidden', borderRadius: 8, paddingHorizontal: 7, paddingVertical: 3, fontSize: theme.typography.caption.fontSize, fontWeight: '800', textTransform: 'capitalize' },
   ticketUnused: { color: '#047857', backgroundColor: '#D1FAE5' },
-  ticketUsed: { color: '#64748B', backgroundColor: '#E5E7EB' },
-  ticketName: { color: '#34425D', fontSize: 12, fontWeight: '700', marginTop: 7 },
-  ticketDetail: { color: '#718098', fontSize: 10, marginTop: 3 },
+  ticketUsed: { color: theme.colors.textMuted, backgroundColor: '#E5E7EB' },
+  ticketName: { color: theme.colors.textSecondary, fontSize: theme.typography.caption.fontSize, fontWeight: '700', marginTop: 7 },
+  ticketDetail: { color: theme.colors.textMuted, fontSize: theme.typography.caption.fontSize, marginTop: 3 },
   formField: { marginBottom: 10 },
-  formLabel: {
-    color: '#6B7280',
-    fontSize: 10,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
-    marginBottom: 5,
-  },
+  formLabel: { color: theme.colors.textSecondary, fontSize: theme.typography.secondary.fontSize, lineHeight: 18, fontWeight: '600', marginBottom: 6 },
   formInput: {
-    height: 42,
+    minHeight: 48,
     borderRadius: 9,
     borderWidth: 1,
     borderColor: '#E3E7EF',
     paddingHorizontal: 11,
     backgroundColor: '#FBFBFD',
     color: '#21243D',
-    fontSize: 13,
+    fontSize: theme.typography.body.fontSize,
   },
-  formInputMultiline: { height: 64, paddingTop: 10, textAlignVertical: 'top' },
-  statusRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  formInputMultiline: { minHeight: 72, paddingTop: 10, textAlignVertical: 'top' },
+  statusRow: { flexDirection: 'row', gap: theme.spacing.sm, marginBottom: theme.spacing.md },
   statusOption: {
     flex: 1,
     height: 38,
@@ -1007,17 +1119,29 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#FBFBFD',
   },
-  statusOptionActive: { borderColor: '#7C3AED', backgroundColor: '#F0E9FF' },
-  statusOptionText: { color: '#64748B', fontSize: 12, fontWeight: '700' },
-  statusOptionTextActive: { color: '#7C3AED', fontWeight: '800' },
-  formError: { color: '#D92D3A', fontSize: 12, marginBottom: 10, textAlign: 'center' },
+  statusOptionActive: { borderColor: theme.colors.primary, backgroundColor: theme.colors.primarySoft },
+  statusOptionText: { color: theme.colors.textMuted, fontSize: theme.typography.caption.fontSize, fontWeight: '700' },
+  statusOptionTextActive: { color: theme.colors.primary, fontWeight: '800' },
+  formError: { color: theme.colors.danger, fontSize: theme.typography.caption.fontSize, marginBottom: 10, textAlign: 'center' },
   saveButton: {
     height: 46,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 20,
+    marginBottom: theme.spacing.xl,
     backgroundColor: '#6D2DE6',
   },
-  saveText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  saveText: { color: theme.colors.surface, fontSize: theme.typography.body.fontSize, fontWeight: '800' },
+  requiredMark: { color: theme.colors.danger, fontWeight: '700' },
+  formInputError: { borderColor: theme.colors.danger },
+  fieldError: { color: theme.colors.danger, fontSize: theme.typography.secondary.fontSize, lineHeight: 18, marginTop: 4 },
+  dimmed: { opacity: 0.5 },
+  uploadBanner: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: theme.spacing.md, borderRadius: 10, backgroundColor: theme.colors.primarySoft, marginBottom: theme.spacing.md },
+  uploadText: { flex: 1, color: '#4B2FB5', fontSize: 14, lineHeight: 20, fontWeight: '600' },
+  errorBlock: { alignItems: 'center' },
+  errorText: { color: theme.colors.danger },
+  retryButton: { minHeight: theme.touchTarget, paddingHorizontal: theme.spacing.xl, justifyContent: 'center', borderRadius: 10, backgroundColor: theme.colors.primarySoft, marginBottom: theme.spacing.md },
+  retryText: { color: '#6F32E5', fontSize: theme.typography.body.fontSize, fontWeight: '700' },
+  reportSummary: { color: theme.colors.textSecondary, fontSize: 14, lineHeight: 20, marginBottom: 10 },
+  reportLine: { color: theme.colors.text, fontSize: 14, lineHeight: 20, marginBottom: 6 },
 });

@@ -1,3 +1,4 @@
+import * as theme from '../theme/tokens';
 import { useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -16,15 +17,15 @@ type SuperAdminTabBarProps = { activeTab: (typeof tabs)[number]['label'] };
 export default function SuperAdminTabBar({ activeTab }: SuperAdminTabBarProps) {
   const router = useRouter();
 
-  return <View style={styles.tabBar}>{tabs.map((tab) => {
+  return <View accessibilityRole="tablist" style={styles.tabBar}>{tabs.map((tab) => {
     const active = tab.label === activeTab;
-    return <Pressable key={tab.label} accessibilityLabel={tab.label} accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={() => !active && router.replace(tab.route as never)} style={[styles.tab, active && styles.activeTab]}><SymbolView name={tab.icon} size={15} tintColor="#FFFFFF" /><Text style={styles.tabLabel}>{tab.label}</Text></Pressable>;
+    return <Pressable key={tab.label} accessibilityLabel={tab.label} accessibilityRole="tab" aria-selected={active} accessibilityState={{ selected: active }} onPress={() => !active && router.replace(tab.route as never)} style={[styles.tab, active && styles.activeTab]}><SymbolView name={tab.icon} size={15} tintColor={theme.colors.surface} /><Text style={styles.tabLabel}>{tab.label}</Text></Pressable>;
   })}</View>;
 }
 
 const styles = StyleSheet.create({
-  tabBar: { height: 62, paddingHorizontal: 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', backgroundColor: '#000000' },
-  tab: { flex: 1, minWidth: 34, alignItems: 'center', paddingVertical: 5 },
-  activeTab: { marginHorizontal: 2, borderRadius: 17, backgroundColor: '#7C3AED' },
-  tabLabel: { marginTop: 2, color: '#FFFFFF', fontSize: 7, fontWeight: '700' },
+  tabBar: { minHeight: 62, paddingHorizontal: 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', backgroundColor: theme.colors.adminBar },
+  tab: { flex: 1, minWidth: 34, alignItems: 'center', minHeight: theme.touchTarget, justifyContent: 'center', paddingVertical: 5 },
+  activeTab: { marginHorizontal: 2, borderRadius: 17, backgroundColor: theme.colors.primary },
+  tabLabel: { marginTop: 2, color: theme.colors.surface, textAlign: 'center', fontSize: theme.typography.caption.fontSize, fontWeight: '700' },
 });

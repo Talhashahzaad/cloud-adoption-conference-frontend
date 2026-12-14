@@ -1,3 +1,4 @@
+import * as theme from '../../theme/tokens';
 import { useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -48,14 +49,19 @@ export default function AdminBottomNav({ active }: { active: Tab }) {
   const router = useRouter();
 
   return (
-    <View style={s.bar}>
+    <View accessibilityRole="tablist" style={s.bar}>
       {tabs.map((tab) => (
         <Pressable
           key={tab.id}
-          onPress={() => router.replace(tab.route)}
+          accessibilityLabel={tab.label}
+          accessibilityRole="tab"
+          aria-selected={active === tab.id} accessibilityState={{ selected: active === tab.id }}
+          onPress={() => {
+            if (active !== tab.id) router.replace(tab.route);
+          }}
           style={[s.tab, active === tab.id && s.active]}
         >
-          <SymbolView name={tab.icon} size={17} tintColor="#FFF" />
+          <SymbolView name={tab.icon} size={17} tintColor={theme.colors.surface} />
           <Text style={s.text}>{tab.label}</Text>
         </Pressable>
       ))}
@@ -65,25 +71,25 @@ export default function AdminBottomNav({ active }: { active: Tab }) {
 
 const s = StyleSheet.create({
   bar: {
-    height: 62,
-    backgroundColor: '#000',
+    minHeight: 62,
+    backgroundColor: theme.colors.adminBar,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
   },
   tab: {
-    minWidth: 43,
+    flex: 1,
     alignItems: 'center',
-    paddingVertical: 5,
+    minHeight: theme.touchTarget, justifyContent: 'center', paddingVertical: 5,
   },
   active: {
     borderRadius: 17,
-    backgroundColor: '#7C3AED',
-    paddingHorizontal: 10,
+    backgroundColor: theme.colors.primary,
+    paddingHorizontal: 1,
   },
   text: {
-    color: '#FFF',
-    fontSize: 8,
+    color: theme.colors.surface,
+    textAlign: 'center', fontSize: theme.typography.caption.fontSize,
     marginTop: 2,
   },
 });

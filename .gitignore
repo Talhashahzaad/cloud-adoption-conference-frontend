@@ -43,3 +43,6 @@ yarn-error.*
 # Generated native folders
 /ios
 /android
+
+# Superseded generated route export
+.expo-route-check/

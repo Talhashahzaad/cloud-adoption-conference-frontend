@@ -1,3 +1,4 @@
+import * as theme from '../../theme/tokens';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -14,7 +15,8 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { api } from '../../services/api';
+import { api, ApiError, errorMessage } from '../../services/api';
+import { isEmail } from '../../utils/validation';
 
 export default function UserForgetPasswordScreen() {
   const router = useRouter();
@@ -32,7 +34,7 @@ export default function UserForgetPasswordScreen() {
       return;
     }
 
-    if (!trimmedEmail.includes('@')) {
+    if (!isEmail(trimmedEmail)) {
       setError('Please enter a valid email address');
       return;
     }
@@ -43,9 +45,13 @@ export default function UserForgetPasswordScreen() {
 
     try {
       await api.forgotPassword(trimmedEmail);
-      router.push({ pathname: '/verify-email', params: { email: trimmedEmail } });
+      router.push({ pathname: '/verify-email', params: { email: trimmedEmail, mode: 'reset' } });
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Failed to process request. Please try again.');
+      if (requestError instanceof ApiError && requestError.kind === 'validation') {
+        setError('Check the email address and try again.');
+        return;
+      }
+      setError(errorMessage(requestError, 'Failed to process request. Please try again.'));
     } finally {
       setIsSubmitting(false);
     }
@@ -73,7 +79,7 @@ export default function UserForgetPasswordScreen() {
                 <Pressable
                   accessibilityLabel="Go back to login"
                   hitSlop={12}
-                  onPress={() => router.push('/')}
+                  onPress={() => router.replace('/')}
                   style={styles.backButton}
                 >
                   <SymbolView
@@ -83,7 +89,7 @@ export default function UserForgetPasswordScreen() {
                       web: 'arrow_back',
                     }}
                     size={20}
-                    tintColor="#FFFFFF"
+                    tintColor={theme.colors.surface}
                   />
                 </Pressable>
                 <Text style={styles.headerTitle}>Reset Password</Text>
@@ -103,7 +109,7 @@ export default function UserForgetPasswordScreen() {
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>Forgot Your Password?</Text>
                 <Text style={styles.cardDescription}>
-                  Enter your email address and we'll send you instructions to reset your password.
+                  Enter your email address and we&apos;ll send you instructions to reset your password.
                 </Text>
 
                 {error ? (
@@ -177,7 +183,7 @@ export default function UserForgetPasswordScreen() {
 
                 <Pressable
                   accessibilityLabel="Back to login"
-                  onPress={() => router.push('/')}
+                  onPress={() => router.replace('/')}
                   style={styles.backLink}
                 >
                   <Text style={styles.backLinkText}>Back to Login</Text>
@@ -208,22 +214,22 @@ const styles = StyleSheet.create({
   shell: {
     flex: 1,
     justifyContent: 'space-between',
-    padding: 16,
+    padding: theme.spacing.lg,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 16,
+    marginBottom: theme.spacing.lg,
   },
   backButton: {
     width: 40,
-    height: 40,
+    minHeight: theme.touchTarget,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  headerTitle: {
-    color: '#FFFFFF',
+  headerTitle: { flexShrink: 1,
+    color: theme.colors.surface,
     fontSize: 14,
     fontWeight: '800',
   },
@@ -232,7 +238,7 @@ const styles = StyleSheet.create({
   },
   hero: {
     alignItems: 'center',
-    marginVertical: 20,
+    marginVertical: theme.spacing.xl,
 
   },
   logo: {
@@ -241,16 +247,16 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   heroTitle: {
-    color: '#FFFFFF',
-    fontSize: 18,
+    color: theme.colors.surface,
+    fontSize: theme.typography.sectionTitle.fontSize,
     fontWeight: '800',
     textAlign: 'center',
   },
   card: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: theme.colors.surface,
     borderRadius: 16,
-    padding: 20,
-    shadowColor: '#000',
+    padding: theme.spacing.xl,
+    shadowColor: theme.colors.adminBar,
     shadowOpacity: 0.1,
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 4 },
@@ -258,28 +264,28 @@ const styles = StyleSheet.create({
   },
   cardTitle: {
     color: '#202A3E',
-    fontSize: 18,
+    fontSize: theme.typography.sectionTitle.fontSize,
     fontWeight: '800',
-    marginBottom: 8,
+    marginBottom: theme.spacing.sm,
   },
   cardDescription: {
     color: '#65758A',
-    fontSize: 12,
+    fontSize: theme.typography.caption.fontSize,
     lineHeight: 18,
-    marginBottom: 16,
+    marginBottom: theme.spacing.lg,
   },
   errorContainer: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FFE8F0',
     borderRadius: 8,
-    padding: 12,
-    marginBottom: 16,
-    gap: 8,
+    padding: theme.spacing.md,
+    marginBottom: theme.spacing.lg,
+    gap: theme.spacing.sm,
   },
   errorText: {
     color: '#EF476F',
-    fontSize: 12,
+    fontSize: theme.typography.caption.fontSize,
     flex: 1,
   },
   successContainer: {
@@ -287,22 +293,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: '#E8F5F1',
     borderRadius: 8,
-    padding: 12,
-    marginBottom: 16,
-    gap: 8,
+    padding: theme.spacing.md,
+    marginBottom: theme.spacing.lg,
+    gap: theme.spacing.sm,
   },
   successText: {
     color: '#00A56C',
-    fontSize: 12,
+    fontSize: theme.typography.caption.fontSize,
     flex: 1,
   },
   fieldGroup: {
-    marginBottom: 16,
+    marginBottom: theme.spacing.lg,
     gap: 6,
   },
   fieldLabel: {
     color: '#62708A',
-    fontSize: 10,
+    fontSize: theme.typography.caption.fontSize,
     fontWeight: '800',
     textTransform: 'uppercase',
     letterSpacing: 0.55,
@@ -315,14 +321,14 @@ const styles = StyleSheet.create({
     backgroundColor: '#FBFCFE',
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    gap: 8,
+    paddingHorizontal: theme.spacing.md,
+    gap: theme.spacing.sm,
   },
   input: {
     flex: 1,
     height: '100%',
     color: '#242B3A',
-    fontSize: 13,
+    fontSize: theme.typography.secondary.fontSize,
   },
   submitButton: {
     height: 48,
@@ -330,23 +336,23 @@ const styles = StyleSheet.create({
     backgroundColor: '#7A3FF2',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 12,
+    marginBottom: theme.spacing.md,
   },
   submitButtonDisabled: {
     opacity: 0.6,
   },
   submitButtonText: {
-    color: '#FFFFFF',
-    fontSize: 13,
+    color: theme.colors.surface,
+    fontSize: theme.typography.secondary.fontSize,
     fontWeight: '800',
   },
   backLink: {
     alignItems: 'center',
-    paddingVertical: 8,
+    paddingVertical: theme.spacing.sm,
   },
   backLinkText: {
     color: '#7A3FF2',
-    fontSize: 12,
+    fontSize: theme.typography.caption.fontSize,
     fontWeight: '600',
   },
 });

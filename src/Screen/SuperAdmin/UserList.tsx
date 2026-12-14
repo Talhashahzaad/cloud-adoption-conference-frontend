@@ -1,10 +1,11 @@
+import * as theme from '../../theme/tokens';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { registrationApi, type RegistrationEntry } from '../../services/api';
+import { errorMessage, fetchAllPages, registrationApi, type RegistrationEntry } from '../../services/api';
 import UserManagementList from './UserManagementList';
 
-const avatarColors = ['#7C3AED', '#00A878', '#0095C8', '#E98200'];
+const avatarColors = [theme.colors.primary, theme.colors.success, '#0095C8', theme.colors.warning];
 
 function toPerson(entry: RegistrationEntry, index: number): string[] {
   const name = entry.user?.name?.trim() || 'Unnamed attendee';
@@ -16,12 +17,13 @@ function toPerson(entry: RegistrationEntry, index: number): string[] {
 
 export default function UserList() {
   const { user } = useAuth();
+  const token = user?.token;
   const [people, setPeople] = useState<string[][]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const loadUsers = useCallback(async () => {
-    if (!user?.token) {
+    if (!token) {
       setPeople([]);
       setError('Please sign in again to view registered users.');
       setIsLoading(false);
@@ -31,15 +33,15 @@ export default function UserList() {
     setIsLoading(true);
     setError(null);
     try {
-      const response = await registrationApi.list(user.token);
-      setPeople((response.data || []).map(toPerson));
+      const result = await fetchAllPages((page) => registrationApi.list(token, undefined, page));
+      setPeople(result.items.map(toPerson));
     } catch (requestError) {
       setPeople([]);
-      setError(requestError instanceof Error ? requestError.message : 'Unable to load registered users.');
+      setError(errorMessage(requestError, 'Unable to load registered users.'));
     } finally {
       setIsLoading(false);
     }
-  }, [user?.token]);
+  }, [token]);
 
   useFocusEffect(useCallback(() => { void loadUsers(); }, [loadUsers]));
 

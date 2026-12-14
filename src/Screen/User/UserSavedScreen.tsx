@@ -1,94 +1,175 @@
-
-
-import { useRouter } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
 import { SymbolView } from 'expo-symbols';
-import { useCallback, useEffect, useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { useCallback, useRef, useState } from 'react';
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useAuth } from '../../context/AuthContext';
-import { api, type BookmarkItem } from '../../services/api';
 
-const AVATAR_COLORS = ['#00A878', '#8B55ED', '#E3302D', '#0B98B5', '#7C3AED', '#E98200'];
+import AttendeeDetailSheet, { type AttendeeDetail } from '../../components/AttendeeDetailSheet';
+import AttendeeTabBar from '../../components/AttendeeTabBar';
+import Avatar from '../../components/ui/Avatar';
+import LinkedInButton from '../../components/ui/LinkedInButton';
+import StateView from '../../components/ui/StateView';
+import { useAuth } from '../../context/AuthContext';
+import { useApiData } from '../../hooks/useApiData';
+import { useBookmarkToggle } from '../../hooks/useBookmarkToggle';
+import { api, type BookmarkItem } from '../../services/api';
+import { colors, layout, radius, spacing, touchTarget, typography } from '../../theme/tokens';
 
 export default function UserSavedScreen() {
-  const router = useRouter();
   const { user } = useAuth();
-  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const token = user?.token;
+  const [selected, setSelected] = useState<{ item: BookmarkItem; index: number } | null>(null);
 
-  const load = useCallback(async () => {
-    if (!user?.token) return;
-    setLoading(true);
-    try {
-      const res = await api.bookmarks(user.token);
-      setBookmarks(res.data || []);
-      setError('');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load bookmarks.');
-    } finally {
-      setLoading(false);
-    }
-  }, [user?.token]);
+  const { data, loading, refreshing, error, reload, refresh, setData } = useApiData<BookmarkItem[]>(
+    token ? async () => (await api.bookmarks(token)).data ?? [] : null,
+    [token, user?.photoVersion],
+  );
+  const bookmarks = data ?? [];
 
-  useEffect(() => { load(); }, [load]);
+  // Bookmarks change on the People tab; re-read whenever this tab is shown again.
+  const firstFocus = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      if (firstFocus.current) {
+        firstFocus.current = false; // the initial load already ran
+        return;
+      }
+      void refresh();
+    }, [refresh]),
+  );
 
-  const removeBookmark = async (registrationId: number) => {
-    if (!user?.token) return;
-    const previous = bookmarks;
-    setBookmarks((current) => current.filter((b) => b.attendee.id !== registrationId));
-    try {
-      await api.removeBookmark(user.token, registrationId);
-    } catch {
-      setBookmarks(previous);
-    }
-  };
+  const onSettled = useCallback(
+    (registrationId: number, saved: boolean) => {
+      if (saved) return;
+      setData((current) => (current ? current.filter((bookmark) => bookmark.attendee.id !== registrationId) : current));
+      setSelected((current) => (current?.item.attendee.id === registrationId ? null : current));
+    },
+    [setData],
+  );
+  const { toggle, savingIds } = useBookmarkToggle(token, onSettled);
 
-  const people = bookmarks.map((b, index) => ({
-    registrationId: b.attendee.id,
-    initials: (b.attendee.name || '?').split(' ').map((part) => part[0]).join('').toUpperCase().slice(0, 2),
-    name: b.attendee.name || 'Attendee',
-    role: b.attendee.designation || '',
-    company: b.attendee.company_name || '',
-    color: AVATAR_COLORS[index % AVATAR_COLORS.length],
-    linkedin: b.attendee.linkedin_url,
-  }));
+  const detail: AttendeeDetail | null = selected
+    ? {
+        registrationId: selected.item.attendee.id,
+        name: selected.item.attendee.name || 'Attendee',
+        designation: selected.item.attendee.designation,
+        company: selected.item.attendee.company_name,
+        email: selected.item.attendee.email,
+        phone: selected.item.attendee.phone,
+        city: selected.item.attendee.city,
+        state: selected.item.attendee.state,
+        linkedin: selected.item.attendee.linkedin_url,
+        photoUrl: selected.item.attendee.photo_url,
+        colorSeed: selected.index,
+      }
+    : null;
+
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
-      <SafeAreaView style={styles.safeArea}>
+      <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
         <View style={styles.content}>
-          <Text style={styles.title}>Bookmarks</Text>
-          <Text style={styles.count}>{people.length} saved attendee{people.length === 1 ? '' : 's'}</Text>
-          <Text style={styles.tip}>Tap bookmark to remove</Text>
-          <View style={styles.card}>
-            {loading ? <Text style={{ padding: 24, textAlign: 'center', color: '#718098' }}>Loading bookmarks...</Text> : null}
-            {error ? <Text style={{ padding: 24, textAlign: 'center', color: '#D92D3A' }}>{error}</Text> : null}
-            {!loading && !error && !people.length ? <Text style={{ padding: 24, textAlign: 'center', color: '#718098' }}>No bookmarked attendees yet.</Text> : null}
-            {people.map((person, index) => (
-              <View key={person.registrationId} style={[styles.personRow, index !== people.length - 1 && styles.personDivider]}>
-                <View style={[styles.avatar, { backgroundColor: person.color }]}><Text style={styles.avatarText}>{person.initials}</Text></View>
-                <View style={styles.personInfo}><Text style={styles.name}>{person.name}</Text><Text style={styles.role}>{person.role}</Text><Text style={styles.company}>{person.company}</Text></View>
-                <Pressable accessibilityLabel={`View ${person.name} LinkedIn`} onPress={() => person.linkedin ? Linking.openURL(person.linkedin) : undefined} style={styles.socialButton}><Text style={styles.linkedin}>in</Text></Pressable>
-                <Pressable accessibilityLabel={`Remove ${person.name} from bookmarks`} onPress={() => removeBookmark(person.registrationId)} style={styles.bookmarkButton}><SymbolView name={{ ios: 'bookmark.fill', android: 'bookmark', web: 'bookmark' }} size={16} tintColor="#7B3FF0" /></Pressable>
-              </View>
-            ))}
-          </View>
+          <Text accessibilityRole="header" style={styles.title}>
+            Bookmarks
+          </Text>
+          <Text style={styles.count}>
+            {bookmarks.length} saved attendee{bookmarks.length === 1 ? '' : 's'}
+          </Text>
+
+          {loading && !bookmarks.length ? (
+            <StateView kind="loading" message="Loading bookmarks…" />
+          ) : error && !bookmarks.length ? (
+            <StateView kind="error" message={error} onRetry={() => void reload()} />
+          ) : (
+            <FlatList
+              contentContainerStyle={styles.list}
+              data={bookmarks}
+              ItemSeparatorComponent={Separator}
+              keyExtractor={(bookmark) => String(bookmark.id)}
+              ListEmptyComponent={
+                <StateView kind="empty" title="No bookmarks yet" message="Bookmark attendees from the People tab to find them here." />
+              }
+              refreshControl={
+                <RefreshControl colors={[colors.primary]} onRefresh={() => void refresh()} refreshing={refreshing} tintColor={colors.primary} />
+              }
+              renderItem={({ item, index }) => {
+                const name = item.attendee.name || 'Attendee';
+                const busy = savingIds.has(item.attendee.id);
+                return (
+                  <View style={styles.row}>
+                    <Pressable
+                      accessibilityHint="Shows attendee details"
+                      accessibilityLabel={[name, item.attendee.designation, item.attendee.company_name].filter(Boolean).join(', ')}
+                      accessibilityRole="button"
+                      onPress={() => setSelected({ item, index })}
+                      style={styles.identity}
+                    >
+                      <Avatar colorSeed={index} name={name} photoUrl={item.attendee.photo_url} size={44} />
+                      <View style={styles.info}>
+                        <Text numberOfLines={2} style={styles.name}>
+                          {name}
+                        </Text>
+                        {item.attendee.designation ? (
+                          <Text numberOfLines={1} style={styles.role}>
+                            {item.attendee.designation}
+                          </Text>
+                        ) : null}
+                        {item.attendee.company_name ? (
+                          <Text numberOfLines={1} style={styles.role}>
+                            {item.attendee.company_name}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </Pressable>
+                    <LinkedInButton name={name} url={item.attendee.linkedin_url} />
+                    <Pressable
+                      accessibilityLabel={`Remove bookmark for ${name}`}
+                      accessibilityRole="button"
+                      accessibilityState={{ busy }}
+                      disabled={busy}
+                      hitSlop={6}
+                      onPress={() => void toggle(item.attendee.id, true)}
+                      style={[styles.iconButton, busy && styles.busy]}
+                    >
+                      <SymbolView name={{ ios: 'bookmark.fill', android: 'bookmark', web: 'bookmark' }} size={22} tintColor={colors.primary} />
+                    </Pressable>
+                  </View>
+                );
+              }}
+              showsVerticalScrollIndicator={false}
+            />
+          )}
         </View>
-        <View style={styles.tabBar}>
-          <Pressable accessibilityRole="link" onPress={() => router.replace('/dashboard')} style={styles.tab}><SymbolView name={{ ios: 'house', android: 'home', web: 'home' }} size={18} tintColor="#64748B" /><Text style={styles.tabText}>Home</Text></Pressable>
-          <Pressable accessibilityRole="link" onPress={() => router.replace('/agenda')} style={styles.tab}><SymbolView name={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }} size={18} tintColor="#64748B" /><Text style={styles.tabText}>Agenda</Text></Pressable>
-          <View style={styles.tab}><SymbolView name={{ ios: 'chart.bar', android: 'bar_chart', web: 'bar_chart' }} size={18} tintColor="#64748B" /><Text style={styles.tabText}>Charts</Text></View>
-          <Pressable accessibilityRole="link" onPress={() => router.push('/people')} style={styles.tab}><SymbolView name={{ ios: 'person.2', android: 'group', web: 'group' }} size={18} tintColor="#64748B" /><Text style={styles.tabText}>People</Text></Pressable>
-          <View style={styles.tabActive}><SymbolView name={{ ios: 'bookmark.fill', android: 'bookmark', web: 'bookmark' }} size={18} tintColor="#7B3FF0" /><Text style={styles.tabActiveText}>Saved</Text></View>
-          <Pressable accessibilityRole="link" onPress={() => router.push('/profile')} style={styles.tab}><SymbolView name={{ ios: 'person', android: 'person', web: 'person' }} size={18} tintColor="#64748B" /><Text style={styles.tabText}>Profile</Text></Pressable>
-        </View>
+        <AttendeeTabBar />
+        <AttendeeDetailSheet
+          attendee={detail}
+          onClose={() => setSelected(null)}
+          onToggleSave={selected ? () => void toggle(selected.item.attendee.id, true) : undefined}
+          saved
+        />
       </SafeAreaView>
     </View>
   );
 }
 
+function Separator() {
+  return <View style={styles.separator} />;
+}
+
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#F7F8FC' }, safeArea: { flex: 1 }, content: { flex: 1, paddingHorizontal: 17, paddingTop: 16 }, title: { color: '#1D2639', fontSize: 25, fontWeight: '800' }, count: { color: '#738198', fontSize: 12, marginTop: 4 }, tip: { color: '#53647D', fontSize: 10, marginTop: 15, marginBottom: 8 }, card: { borderRadius: 14, overflow: 'hidden', backgroundColor: '#FFFFFF', shadowColor: '#334360', shadowOpacity: 0.08, shadowRadius: 9, shadowOffset: { width: 0, height: 3 }, elevation: 2 }, personRow: { minHeight: 59, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center' }, personDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E5E9F0' }, avatar: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' }, avatarText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' }, personInfo: { flex: 1, marginLeft: 9 }, name: { color: '#202B40', fontSize: 11, fontWeight: '800' }, role: { color: '#62718A', fontSize: 9, marginTop: 2 }, company: { color: '#62718A', fontSize: 9, marginTop: 1 }, socialButton: { width: 26, height: 26, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F0EAFE', marginRight: 6 }, linkedin: { color: '#6E43DC', fontSize: 12, fontWeight: '900' }, bookmarkButton: { width: 26, height: 26, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F0EAFE' }, tabBar: { height: 67, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#E3E8F0', backgroundColor: '#FFFFFF' }, tab: { flex: 1, alignItems: 'center', gap: 3 }, tabActive: { flex: 1, alignItems: 'center', gap: 3 }, tabText: { color: '#64748B', fontSize: 8, fontWeight: '600' }, tabActiveText: { color: '#7B3FF0', fontSize: 8, fontWeight: '800' },
+  screen: { flex: 1, backgroundColor: colors.background },
+  flex: { flex: 1 },
+  content: { flex: 1, padding: layout.screenPadding, paddingBottom: 0, width: '100%', maxWidth: layout.maxContentWidth, alignSelf: 'center' },
+  title: { ...typography.screenTitle },
+  count: { ...typography.secondary, marginTop: 2, marginBottom: spacing.md },
+  list: { flexGrow: 1, paddingBottom: spacing.xl, backgroundColor: colors.surface, borderRadius: radius.lg, paddingHorizontal: spacing.md },
+  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingVertical: spacing.sm },
+  identity: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: touchTarget },
+  info: { flex: 1 },
+  name: { ...typography.bodyStrong },
+  role: { ...typography.secondary },
+  iconButton: { width: touchTarget, height: touchTarget, alignItems: 'center', justifyContent: 'center' },
+  busy: { opacity: 0.4 },
+  separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.divider },
 });

@@ -1,3 +1,4 @@
+import * as theme from '../../theme/tokens';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SymbolView } from 'expo-symbols';
@@ -17,7 +18,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import SuperAdminTabBar from '../../components/SuperAdminTabBar';
 import { useAuth } from '../../context/AuthContext';
-import { apiRequest } from '../../services/api';
+import { adminUsersApi, apiRequest, errorMessage } from '../../services/api';
 
 type AdminForm = {
   name: string;
@@ -121,81 +122,50 @@ export default function AdminEditScreen() {
     }));
   };
 
+  const token = user?.token;
+  // Preconditions are derived rather than stored, so nothing is set synchronously in the effect below.
+  const missing = !token ? 'Please sign in again.' : !id ? 'Admin ID is missing.' : null;
+
   /*
    * Get Admin Details
    */
-  const loadAdmin = async () => {
-    if (!user?.token) {
-      setError('Please sign in again.');
-      setIsLoading(false);
-      return;
-    }
-
-    if (!id) {
-      setError('Admin ID is missing.');
-      setIsLoading(false);
-      return;
-    }
-
-    try {
-      setError(null);
-
-      const baseUrl =
-        process.env.EXPO_PUBLIC_ADMIN_ADMINS_URL ||
-        '/admin/admins';
-
-      const response = await apiRequest(
-        `${baseUrl}/${id}`,
-        {
-          method: 'GET',
-          token: user.token,
-        }
-      );
-
-      /*
-       * Handles common API response formats:
-       *
-       * {
-       *   data: {...}
-       * }
-       *
-       * or
-       *
-       * {...}
-       */
-      const result: any =
-        (response as any)?.data ?? response;
-
-      setForm({
-        name: result?.name ?? '',
-        email: result?.email ?? '',
-        phone: result?.phone ?? '',
-        company_name: result?.company_name ?? '',
-        designation: result?.designation ?? '',
-        city: result?.city ?? '',
-        state: result?.state ?? '',
-        area_of_interest: result?.area_of_interest ?? '',
-        linkedin_url: result?.linkedin_url ?? '',
-        remarks: result?.remarks ?? '',
-        // API stores approved/rejected; the form shows it as active/inactive.
-        status: ['inactive', 'rejected', 'disabled'].includes(String(result?.status || '').toLowerCase()) || result?.is_active === false
-          ? 'inactive'
-          : 'active',
-      });
-    } catch (requestError) {
-      setError(
-        requestError instanceof Error
-          ? requestError.message
-          : 'Unable to load admin details.'
-      );
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   useEffect(() => {
-    void loadAdmin();
-  }, [id, user?.token]);
+    if (!token || !id) return;
+    let active = true;
+
+    adminUsersApi
+      .show(token, id)
+      .then((response) => {
+        if (!active) return;
+        const result = response.data;
+        const status = String(result?.status ?? '').toLowerCase();
+        setForm({
+          name: result?.name ?? '',
+          email: result?.email ?? '',
+          phone: result?.phone ?? '',
+          company_name: result?.company_name ?? '',
+          designation: result?.designation ?? '',
+          city: result?.city ?? '',
+          state: result?.state ?? '',
+          area_of_interest: result?.area_of_interest ?? '',
+          linkedin_url: result?.linkedin_url ?? '',
+          remarks: result?.remarks ?? '',
+          // API stores approved/rejected; the form shows it as active/inactive.
+          status: ['inactive', 'rejected', 'disabled'].includes(status) ? 'inactive' : 'active',
+        });
+        setError(null);
+      })
+      .catch((requestError: unknown) => {
+        if (active) setError(errorMessage(requestError, 'Unable to load admin details.'));
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [id, token]);
 
   /*
    * Update Admin
@@ -221,7 +191,6 @@ export default function AdminEditScreen() {
 
     try {
       const baseUrl =
-        process.env.EXPO_PUBLIC_ADMIN_ADMINS_URL ||
         '/admin/admins';
 
       const body: Partial<AdminForm> = {
@@ -279,7 +248,7 @@ export default function AdminEditScreen() {
             hitSlop={10}
             style={styles.backButton}
           >
-            <SymbolView name={{ ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back' }} size={20} tintColor="#7C3AED" />
+            <SymbolView name={{ ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back' }} size={20} tintColor={theme.colors.primary} />
           </Pressable>
 
           <Text style={styles.headerTitle}>
@@ -297,11 +266,11 @@ export default function AdminEditScreen() {
           }
           style={styles.flex}
         >
-          {isLoading ? (
+          {isLoading && !missing ? (
             <View style={styles.loader}>
               <ActivityIndicator
                 size="small"
-                color="#7C3AED"
+                color={theme.colors.primary}
               />
 
               <Text style={styles.loadingText}>
@@ -321,9 +290,9 @@ export default function AdminEditScreen() {
                 Update administrator account details
               </Text>
 
-              {error ? (
+              {(error ?? missing) ? (
                 <Text style={styles.error}>
-                  {error}
+                  {error ?? missing}
                 </Text>
               ) : null}
 
@@ -394,7 +363,7 @@ export default function AdminEditScreen() {
                 {isSaving ? (
                   <ActivityIndicator
                     size="small"
-                    color="#FFFFFF"
+                    color={theme.colors.surface}
                   />
                 ) : (
                   <Text style={styles.submitText}>
@@ -415,7 +384,7 @@ export default function AdminEditScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: '#F7F8FC',
+    backgroundColor: theme.colors.background,
   },
 
   safe: {
@@ -427,18 +396,18 @@ const styles = StyleSheet.create({
   },
 
   header: {
-    height: 54,
+    minHeight: 54,
     paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#FFF',
+    backgroundColor: theme.colors.surface,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderColor: '#E4E8EF',
+    borderColor: theme.colors.border,
   },
 
-  headerTitle: {
-    color: '#1D2639',
+  headerTitle: { flexShrink: 1,
+    color: theme.colors.text,
     fontSize: 14,
     fontWeight: '800',
   },
@@ -449,63 +418,63 @@ const styles = StyleSheet.create({
 
   backButton: {
     width: 32,
-    height: 32,
+    minHeight: theme.touchTarget,
     alignItems: 'center',
     justifyContent: 'center',
   },
 
   content: {
-    padding: 16,
+    padding: theme.spacing.lg,
     paddingBottom: 30,
   },
 
-  title: {
-    color: '#1D2639',
-    fontSize: 24,
+  title: { flexShrink: 1,
+    color: theme.colors.text,
+    fontSize: theme.typography.screenTitle.fontSize,
     fontWeight: '800',
   },
 
-  subtitle: {
+  subtitle: { flexShrink: 1,
     marginTop: 3,
-    marginBottom: 16,
-    color: '#718098',
-    fontSize: 11,
+    marginBottom: theme.spacing.lg,
+    color: theme.colors.textMuted,
+    fontSize: theme.typography.secondary.fontSize,
   },
 
-  error: {
-    marginBottom: 12,
+  error: { flexShrink: 1,
+    marginBottom: theme.spacing.md,
     padding: 10,
     borderRadius: 8,
-    color: '#C62828',
-    backgroundColor: '#FFF0F1',
-    fontSize: 11,
+    color: theme.colors.danger,
+    backgroundColor: theme.colors.dangerSoft,
+    fontSize: theme.typography.secondary.fontSize,
   },
 
   field: {
-    marginBottom: 12,
+    marginBottom: theme.spacing.md,
   },
 
   label: {
     marginBottom: 6,
-    color: '#65758C',
-    fontSize: 9,
+    color: theme.colors.textMuted,
+    fontSize: theme.typography.caption.fontSize,
     fontWeight: '800',
     letterSpacing: 0.4,
   },
 
   input: {
-    height: 44,
-    paddingHorizontal: 12,
+    minHeight: theme.touchTarget,
+    paddingHorizontal: theme.spacing.md,
     borderWidth: 1,
     borderColor: '#DDE4ED',
     borderRadius: 8,
-    backgroundColor: '#FFF',
-    color: '#253046',
-    fontSize: 13,
+    backgroundColor: theme.colors.surface,
+    color: theme.colors.text,
+    fontSize: theme.typography.secondary.fontSize,
   },
   readOnlyInput: {
     backgroundColor: '#EEF1F5',
-    color: '#65758C',
+    color: theme.colors.textMuted,
   },
 
   statusOptions: {
@@ -521,22 +490,22 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#DDE4ED',
     borderRadius: 8,
-    backgroundColor: '#FFF',
+    backgroundColor: theme.colors.surface,
   },
 
   selectedStatusOption: {
-    borderColor: '#7C3AED',
-    backgroundColor: '#F2ECFF',
+    borderColor: theme.colors.primary,
+    backgroundColor: theme.colors.primarySoft,
   },
 
   statusOptionText: {
-    color: '#65758C',
-    fontSize: 13,
+    color: theme.colors.textMuted,
+    fontSize: theme.typography.secondary.fontSize,
     fontWeight: '700',
   },
 
   selectedStatusOptionText: {
-    color: '#7C3AED',
+    color: theme.colors.primary,
   },
 
   submit: {
@@ -545,7 +514,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#7C3AED',
+    backgroundColor: theme.colors.primary,
   },
 
   disabled: {
@@ -553,8 +522,8 @@ const styles = StyleSheet.create({
   },
 
   submitText: {
-    color: '#FFF',
-    fontSize: 13,
+    color: theme.colors.surface,
+    fontSize: theme.typography.secondary.fontSize,
     fontWeight: '800',
   },
 
@@ -566,7 +535,7 @@ const styles = StyleSheet.create({
 
   loadingText: {
     marginTop: 10,
-    color: '#718098',
-    fontSize: 11,
+    color: theme.colors.textMuted,
+    fontSize: theme.typography.secondary.fontSize,
   },
 });

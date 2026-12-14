@@ -1,12 +1,20 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { api } from '../../services/api';
 
-const RESEND_COOLDOWN_SECONDS = 30;
+import Banner from '../../components/ui/Banner';
+import Button from '../../components/ui/Button';
+import ScreenHeader from '../../components/ui/ScreenHeader';
+import { api, ApiError, errorMessage } from '../../services/api';
+import { colors, layout, radius, spacing, typography } from '../../theme/tokens';
+
+const RESEND_COOLDOWN_SECONDS = 60;
+const RATE_LIMIT_COOLDOWN_SECONDS = 120;
+
+type Mode = 'reset' | 'verify' | 'registered';
 
 function maskEmail(email?: string) {
   if (!email || !email.includes('@')) return 'your email address';
@@ -14,14 +22,45 @@ function maskEmail(email?: string) {
   return `${local.slice(0, 1)}${'*'.repeat(Math.max(local.length - 1, 4))}@${domain}`;
 }
 
+const COPY: Record<Mode, { header: string; title: string; lead: string; hint: string }> = {
+  registered: {
+    header: 'Verify Your Email',
+    title: 'Registration received',
+    lead: 'To continue, verify the email address',
+    hint: 'Open the verification link we send to that address. After you verify, the conference team reviews your registration; you can sign in once it is approved. The link opens in your browser, not in this app.',
+  },
+  verify: {
+    header: 'Verify Your Email',
+    title: 'Verify your email',
+    lead: 'This account has not been verified yet. The verification link goes to',
+    hint: 'Open the link in that email, then come back and sign in. If the link has expired or does not work, request a new one below.',
+  },
+  reset: {
+    header: 'Check Your Email',
+    title: 'Check your email',
+    lead: 'If the account is eligible, a reset link will be sent to',
+    hint: 'Open the link in your browser to choose a new password.',
+  },
+};
+
+/**
+ * Email step shared by registration, unverified sign-in and password reset.
+ *
+ * Wording is deliberately conditional: the API accepts these requests whether or not the address
+ * belongs to an account, and acceptance is not proof of delivery.
+ */
 export default function VerifyEmailScreen() {
   const router = useRouter();
-  const { email, mode } = useLocalSearchParams<{ email?: string; mode?: 'reset' | 'verify' }>();
-  const isVerifyMode = mode === 'verify';
+  const params = useLocalSearchParams<{ email?: string; mode?: string }>();
+  const email = typeof params.email === 'string' ? params.email : undefined;
+  const mode: Mode = params.mode === 'verify' || params.mode === 'registered' ? params.mode : 'reset';
+  const copy = COPY[mode];
+
   const [isResending, setIsResending] = useState(false);
-  // Reset flow just sent an email, so start cooled down; verify flow arrives from a failed login with nothing sent yet.
-  const [cooldown, setCooldown] = useState(isVerifyMode ? 0 : RESEND_COOLDOWN_SECONDS);
-  const [status, setStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  // A message was requested moments ago in the reset and registered flows, so those start cooled down.
+  const [cooldown, setCooldown] = useState(mode === 'verify' ? 0 : RESEND_COOLDOWN_SECONDS);
+  const [status, setStatus] = useState<{ tone: 'success' | 'error' | 'warning'; text: string } | null>(null);
+  const resendingRef = useRef(false);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -30,124 +69,101 @@ export default function VerifyEmailScreen() {
   }, [cooldown]);
 
   const handleResend = async () => {
+    if (resendingRef.current || cooldown > 0) return;
     if (!email) {
-      // Deep-linked or reloaded without the email param — nothing to resend to.
-      router.replace(isVerifyMode ? '/' : '/forget-password');
+      // Opened without an address (for example from a stale link): nothing to resend to.
+      router.replace(mode === 'reset' ? '/forget-password' : '/');
       return;
     }
+    resendingRef.current = true;
     setStatus(null);
     setIsResending(true);
     try {
-      if (isVerifyMode) {
-        await api.resendVerification(email);
-        setStatus({ kind: 'success', text: 'A new verification link has been sent.' });
-      } else {
+      if (mode === 'reset') {
         await api.forgotPassword(email);
-        setStatus({ kind: 'success', text: 'A new reset link has been sent.' });
+        setStatus({ tone: 'success', text: 'If the account is eligible, a password reset link will be sent.' });
+      } else {
+        await api.resendVerification(email);
+        setStatus({
+          tone: 'success',
+          text: 'Request received. If this address has an unverified account, a new verification link is on its way.',
+        });
       }
       setCooldown(RESEND_COOLDOWN_SECONDS);
-    } catch (requestError) {
-      setStatus({
-        kind: 'error',
-        text: requestError instanceof Error ? requestError.message : 'Unable to resend. Please try again.',
-      });
+    } catch (error) {
+      if (error instanceof ApiError && error.kind === 'rate_limited') {
+        setCooldown(error.retryAfterSeconds ?? RATE_LIMIT_COOLDOWN_SECONDS);
+        setStatus({ tone: 'warning', text: 'Too many requests. Please wait a few minutes before trying again.' });
+      } else if (mode === 'reset' && error instanceof ApiError && error.kind === 'validation') {
+        setStatus({ tone: 'error', text: 'Check the email address and try again.' });
+      } else {
+        setStatus({ tone: 'error', text: errorMessage(error, 'Unable to send the request. Please try again.') });
+      }
     } finally {
+      resendingRef.current = false;
       setIsResending(false);
     }
   };
 
-  const resendDisabled = isResending || cooldown > 0;
-  const resendLabel = isResending
-    ? 'Sending…'
-    : cooldown > 0
-      ? `Resend Link (${cooldown}s)`
-      : 'Resend Link';
+  const resendLabel = cooldown > 0 ? `Resend Link (${cooldown}s)` : 'Resend Link';
 
   return (
     <SafeAreaView style={styles.screen}>
       <StatusBar style="dark" />
-      <View style={styles.header}>
-        <Pressable accessibilityLabel="Go back" accessibilityRole="button" onPress={() => router.back()} style={styles.backButton}>
-          <Text style={styles.backText}>‹  Back</Text>
-        </Pressable>
-        <Text style={styles.headerTitle}>{isVerifyMode ? 'Verify Your Email' : 'Check Your Email'}</Text>
-        <View style={styles.headerSpacer} />
-      </View>
-      <View style={styles.content}>
+      <ScreenHeader title={copy.header} onBack={() => router.replace('/')} backLabel="Back to sign in" />
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.iconCard}>
-          <SymbolView name={{ ios: 'envelope', android: 'mail', web: 'mail' }} size={35} tintColor="#7C3AED" />
+          <SymbolView name={{ ios: 'envelope', android: 'mail', web: 'mail' }} size={36} tintColor={colors.primary} />
         </View>
-        <Text style={styles.title}>{isVerifyMode ? 'Verify your email' : 'Check your email'}</Text>
-        <Text style={styles.description}>
-          {isVerifyMode ? 'Your account isn\'t verified yet. We sent a verification link to' : "We've sent a password reset link to"}
+        <Text accessibilityRole="header" style={styles.title}>
+          {copy.title}
         </Text>
+        <Text style={styles.description}>{copy.lead}</Text>
         <Text style={styles.email}>{maskEmail(email)}</Text>
-        <Text style={styles.hint}>
-          {isVerifyMode
-            ? 'Open the link in that email to verify your account, then sign in again. If it isn\'t there, check your spam folder.'
-            : "Open the link in that email to choose a new password. If it isn't there, check your spam folder."}
-        </Text>
+        <Text style={styles.hint}>{copy.hint}</Text>
+        <Text style={styles.hint}>If nothing arrives within a few minutes, check your spam folder.</Text>
 
-        {status ? (
-          <View style={[styles.statusBox, status.kind === 'success' ? styles.statusSuccess : styles.statusError]}>
-            <SymbolView
-              name={status.kind === 'success'
-                ? { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }
-                : { ios: 'exclamationmark.circle.fill', android: 'error', web: 'error' }}
-              size={16}
-              tintColor={status.kind === 'success' ? '#00A56C' : '#EF476F'}
-            />
-            <Text style={[styles.statusText, status.kind === 'success' ? styles.statusTextSuccess : styles.statusTextError]}>{status.text}</Text>
-          </View>
-        ) : null}
+        {status ? <Banner tone={status.tone} message={status.text} /> : null}
 
-        <Pressable
-          accessibilityLabel="Back to sign in"
-          accessibilityRole="button"
-          onPress={() => router.replace('/')}
-          style={styles.primaryButton}
-        >
-          <Text style={styles.primaryText}>Back to Sign In</Text>
-        </Pressable>
-        <Pressable
-          accessibilityLabel="Resend reset link"
-          accessibilityRole="button"
-          accessibilityState={{ disabled: resendDisabled }}
-          disabled={resendDisabled}
-          onPress={handleResend}
-          style={[styles.resendButton, resendDisabled && styles.resendDisabled]}
-        >
-          {isResending ? <ActivityIndicator size="small" color="#7C3AED" /> : null}
-          <Text style={[styles.resendText, resendDisabled && styles.resendTextDisabled]}>{resendLabel}</Text>
-        </Pressable>
-      </View>
+        <Button label="Back to Sign In" onPress={() => router.replace('/')} style={styles.button} />
+        <Button
+          accessibilityLabel={cooldown > 0 ? `Resend link, available in ${cooldown} seconds` : 'Resend link'}
+          disabled={cooldown > 0}
+          label={resendLabel}
+          loading={isResending}
+          onPress={() => void handleResend()}
+          style={styles.button}
+          variant="secondary"
+        />
+      </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#FFFFFF' },
-  header: { height: 36, alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 18, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#EEF0F5' },
-  backButton: { width: 68, paddingVertical: 7 },
-  backText: { color: '#7C3AED', fontSize: 12, fontWeight: '700' },
-  headerTitle: { color: '#182033', fontSize: 12, fontWeight: '800' },
-  headerSpacer: { width: 68 },
-  content: { flex: 1, alignItems: 'center', paddingHorizontal: 24, paddingTop: 36 },
-  iconCard: { width: 79, height: 79, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: '#F0E9FF', borderWidth: 1, borderColor: '#DDD0FF' },
-  title: { marginTop: 28, color: '#161D2D', fontSize: 23, fontWeight: '800' },
-  description: { marginTop: 11, color: '#728098', fontSize: 11, textAlign: 'center' },
-  email: { marginTop: 5, color: '#344057', fontSize: 11, fontWeight: '800' },
-  hint: { marginTop: 14, color: '#728098', fontSize: 11, lineHeight: 16, textAlign: 'center' },
-  statusBox: { width: '100%', marginTop: 20, padding: 10, borderRadius: 8, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  statusSuccess: { backgroundColor: '#E8F8F1', borderWidth: 1, borderColor: '#B9EBD3' },
-  statusError: { backgroundColor: '#FFEEF1', borderWidth: 1, borderColor: '#FFC9D3' },
-  statusText: { flex: 1, fontSize: 11, fontWeight: '600' },
-  statusTextSuccess: { color: '#00794F' },
-  statusTextError: { color: '#C4213E' },
-  primaryButton: { width: '100%', height: 43, marginTop: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 7, backgroundColor: '#7C3AED' },
-  primaryText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
-  resendButton: { marginTop: 17, paddingVertical: 5, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  resendDisabled: { opacity: 0.55 },
-  resendText: { color: '#7C3AED', fontSize: 11, fontWeight: '800' },
-  resendTextDisabled: { color: '#9B86C9' },
+  screen: { flex: 1, backgroundColor: colors.background },
+  content: {
+    flexGrow: 1,
+    alignItems: 'stretch',
+    padding: layout.screenPadding,
+    paddingTop: spacing.xxxl,
+    width: '100%',
+    maxWidth: layout.maxContentWidth,
+    alignSelf: 'center',
+  },
+  iconCard: {
+    width: 84,
+    height: 84,
+    borderRadius: radius.xl,
+    alignSelf: 'center',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.primarySoft,
+    marginBottom: spacing.xl,
+  },
+  title: { ...typography.screenTitle, textAlign: 'center', marginBottom: spacing.sm },
+  description: { ...typography.body, color: colors.textSecondary, textAlign: 'center' },
+  email: { ...typography.bodyStrong, textAlign: 'center', marginTop: spacing.xs, marginBottom: spacing.md },
+  hint: { ...typography.secondary, textAlign: 'center', marginBottom: spacing.md },
+  button: { marginTop: spacing.sm },
 });

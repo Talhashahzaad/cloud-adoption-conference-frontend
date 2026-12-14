@@ -1,3 +1,4 @@
+import * as theme from '../../theme/tokens';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
@@ -13,7 +14,7 @@ type AdminRecord = {
   role?: string;
 };
 
-const avatarColors = ['#7C3AED', '#00A878', '#DF7800', '#8B5CF6', '#E52F50'];
+const avatarColors = [theme.colors.primary, theme.colors.success, theme.colors.warning, '#8B5CF6', theme.colors.danger];
 
 /** users.status is approved/rejected/pending on the API; admins read that as Active/Inactive. */
 function toStatusLabel(status?: string, isActive?: boolean): string {
@@ -32,12 +33,13 @@ function toAdminRow(admin: AdminRecord, index: number): string[] {
 
 export default function AdminUsers() {
   const { user } = useAuth();
+  const token = user?.token;
   const [admins, setAdmins] = useState<string[][]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const loadAdmins = useCallback(async () => {
-    if (!user?.token) {
+    if (!token) {
       setAdmins([]);
       setError('Please sign in again to view admins.');
       setIsLoading(false);
@@ -45,14 +47,12 @@ export default function AdminUsers() {
     }
 
     // Admin details is the configured source for the Super Admin's Admin Users list.
-    const endpoint = process.env.EXPO_PUBLIC_ADMIN_DETAILS_URL
-      || process.env.EXPO_PUBLIC_ADMIN_ADMINS_URL
-      || '/admin/admins';
+    const endpoint = '/admin/admins';
 
     setIsLoading(true);
     setError(null);
     try {
-      const response = await apiRequest<AdminRecord[] | { data?: AdminRecord[] }>(endpoint, { token: user.token });
+      const response = await apiRequest<AdminRecord[] | { data?: AdminRecord[] }>(endpoint, { token: token });
       const payload = response.data;
       const records = Array.isArray(payload) ? payload : payload?.data || [];
       setAdmins(records.map(toAdminRow));
@@ -62,23 +62,19 @@ export default function AdminUsers() {
     } finally {
       setIsLoading(false);
     }
-  }, [user?.token]);
+  }, [token]);
 
   const deleteAdmin = async (adminId: string) => {
-    if (!user?.token) throw new Error('Please sign in again to delete an admin.');
-    const endpoint = process.env.EXPO_PUBLIC_ADMIN_DETAILS_URL
-      || process.env.EXPO_PUBLIC_ADMIN_ADMINS_URL
-      || '/admin/admins';
-    await apiRequest(`${endpoint}/${adminId}`, { method: 'DELETE', token: user.token });
+    if (!token) throw new Error('Please sign in again to delete an admin.');
+    const endpoint = '/admin/admins';
+    await apiRequest(`${endpoint}/${adminId}`, { method: 'DELETE', token: token });
     await loadAdmins();
   };
 
   const viewAdmin = async (adminId: string): Promise<Record<string, unknown>> => {
-    if (!user?.token) throw new Error('Please sign in again to view admin details.');
-    const endpoint = process.env.EXPO_PUBLIC_ADMIN_DETAILS_URL
-      || process.env.EXPO_PUBLIC_ADMIN_ADMINS_URL
-      || '/admin/admins';
-    const response = await apiRequest<Record<string, unknown>>(`${endpoint}/${adminId}`, { token: user.token });
+    if (!token) throw new Error('Please sign in again to view admin details.');
+    const endpoint = '/admin/admins';
+    const response = await apiRequest<Record<string, unknown>>(`${endpoint}/${adminId}`, { token: token });
     return response.data || {};
   };
 

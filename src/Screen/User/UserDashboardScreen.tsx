@@ -1,45 +1,49 @@
-
-
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SymbolView } from 'expo-symbols';
 import type { ComponentProps } from 'react';
-import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+
+import AttendeeTabBar from '../../components/AttendeeTabBar';
+import Avatar from '../../components/ui/Avatar';
+import Banner from '../../components/ui/Banner';
 import { useAuth } from '../../context/AuthContext';
+import { useApiData } from '../../hooks/useApiData';
 import { api, type AgendaItem, type ConferenceInfo } from '../../services/api';
+import { colors, elevation, layout, radius, spacing, touchTarget, typography } from '../../theme/tokens';
+import { formatDateOnly } from '../../utils/dates';
+import { openExternalUrl, safeHttpUrl } from '../../utils/links';
 
-type ExploreCardProps = {
-  title: string;
-  detail: string;
-  symbol: ComponentProps<typeof SymbolView>['name'];
-  tint: string;
-  onPress: () => void;
-};
+type SymbolName = ComponentProps<typeof SymbolView>['name'];
 
-function ExploreCard({ title, detail, symbol, tint, onPress }: ExploreCardProps) {
+type HomeData = { conference: ConferenceInfo | null; agenda: AgendaItem[]; totalAttendees: number | null; partial: boolean };
+
+function ExploreCard({ title, detail, symbol, onPress }: { title: string; detail: string; symbol: SymbolName; onPress: () => void }) {
   return (
-    <Pressable accessibilityRole="link" onPress={onPress} style={styles.exploreCard}>
-      <View style={[styles.exploreIcon, { backgroundColor: tint }]}>
-        <SymbolView name={symbol} size={19} tintColor="#7C3AED" />
+    <Pressable
+      accessibilityHint={`Opens ${title}`}
+      accessibilityLabel={`${title}. ${detail}`}
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [styles.exploreCard, pressed && styles.pressed]}
+    >
+      <View style={styles.exploreIcon}>
+        <SymbolView name={symbol} size={22} tintColor={colors.primary} />
       </View>
       <View style={styles.exploreCopy}>
         <Text style={styles.exploreTitle}>{title}</Text>
         <Text style={styles.exploreDetail}>{detail}</Text>
       </View>
-      <View style={styles.arrowCircle}>
-        <SymbolView name={{ ios: 'arrow.right', android: 'arrow_forward', web: 'arrow_forward' }} size={15} tintColor="#8754ED" />
-      </View>
+      <SymbolView name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }} size={16} tintColor={colors.textMuted} />
     </Pressable>
   );
 }
 
-function Stat({ value, label, symbol }: { value: string; label: string; symbol: ComponentProps<typeof SymbolView>['name'] }) {
+function Stat({ value, label }: { value: string; label: string }) {
   return (
-    <View style={styles.statCard}>
-      <SymbolView name={symbol} size={17} tintColor="#8150E9" />
+    <View accessibilityLabel={`${label}: ${value}`} accessible style={styles.statCard}>
       <Text style={styles.statValue}>{value}</Text>
       <Text style={styles.statLabel}>{label}</Text>
     </View>
@@ -48,133 +52,189 @@ function Stat({ value, label, symbol }: { value: string; label: string; symbol: 
 
 export default function UserDashboardScreen() {
   const router = useRouter();
-  const { user, isLoading } = useAuth();
+  const { user } = useAuth();
+  const token = user?.token;
+  const conferenceId = user?.conference_id;
 
-  const [conference, setConference] = useState<ConferenceInfo | null>(null);
-  const [agenda, setAgenda] = useState<AgendaItem[]>([]);
-  const [totalAttendees, setTotalAttendees] = useState<number | null>(null);
+  const { data, loading, refreshing, error, refresh } = useApiData<HomeData>(
+    token
+      ? async () => {
+          // The three sections are independent: one failing must not blank the others.
+          const [conference, agenda, infographics] = await Promise.allSettled([
+            conferenceId ? api.conference(conferenceId, token) : Promise.resolve(null),
+            api.myAgenda(token),
+            api.infographics(token),
+          ]);
+          if (conference.status === 'rejected' && agenda.status === 'rejected' && infographics.status === 'rejected') {
+            throw agenda.reason;
+          }
+          return {
+            conference: conference.status === 'fulfilled' ? conference.value?.data ?? null : null,
+            agenda: agenda.status === 'fulfilled' ? agenda.value.data ?? [] : [],
+            totalAttendees: infographics.status === 'fulfilled' ? infographics.value.data?.total_attendees ?? null : null,
+            partial: [conference, agenda, infographics].some((result) => result.status === 'rejected'),
+          };
+        }
+      : null,
+    [token, conferenceId],
+  );
 
-  useEffect(() => {
-    if (!user?.token) return;
-    const token = user.token;
-
-    if (user.conference_id) {
-      api
-        .conference(user.conference_id, token)
-        .then((res) => setConference(res.data || null))
-        .catch(() => { });
-    }
-    api
-      .myAgenda(token)
-      .then((res) => setAgenda(res.data || []))
-      .catch(() => { });
-    api
-      .infographics(token)
-      .then((res) => setTotalAttendees(res.data?.total_attendees ?? null))
-      .catch(() => { });
-  }, [user?.token, user?.conference_id]);
-
+  const conference = data?.conference ?? null;
+  const agenda = data?.agenda ?? [];
   const conferenceTitle = conference?.title || user?.conference_title || 'My Conference';
-  const conferenceDate = conference?.conference_date
-    ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric' }).format(
-      new Date(`${conference.conference_date}T00:00:00`),
-    )
-    : '—';
-  const venueLine = [conference?.venue_name, conference?.venue_city, conference?.venue_state]
-    .filter(Boolean)
-    .join(', ') || '—';
-  const addressLine = conference?.venue_address || '—';
-  const sessionDays = new Set(agenda.map((a) => a.session_date)).size;
-  const attendeeCount = totalAttendees !== null ? String(totalAttendees) : '—';
-  const sessionCount = agenda.length ? String(agenda.length) : '—';
-
-  const userName = user?.name || 'User';
-  const userInitials = userName
-    .split(' ')
-    .map((n) => n[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 2);
-
-  // Show loading state while user data is being restored
-  if (isLoading) {
-    return (
-      <View style={styles.screen}>
-        <StatusBar style="dark" />
-        <SafeAreaView style={styles.safeArea}>
-          <View style={[styles.content, { alignItems: 'center', justifyContent: 'center' }]}>
-            <Text style={styles.sectionTitle}>Loading...</Text>
-          </View>
-        </SafeAreaView>
-      </View>
-    );
-  }
+  const conferenceDate = formatDateOnly(conference?.conference_date, { month: 'long', day: 'numeric', year: 'numeric' });
+  const venueLine = [conference?.venue_name, conference?.venue_city, conference?.venue_state].filter(Boolean).join(', ') || '—';
+  const mapUrl = safeHttpUrl(conference?.google_map_url);
+  const sessionDays = new Set(agenda.map((item) => item.session_date)).size;
+  const pending = loading && !data;
+  const placeholder = pending ? '…' : '—';
+  const attendeeCount = data?.totalAttendees != null ? String(data.totalAttendees) : placeholder;
+  const sessionCount = data ? String(agenda.length) : placeholder;
+  const dayCount = data ? String(sessionDays) : placeholder;
 
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
-      <SafeAreaView style={styles.safeArea}>
-        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
+        <ScrollView
+          contentContainerStyle={styles.content}
+          refreshControl={<RefreshControl colors={[colors.primary]} onRefresh={() => void refresh()} refreshing={refreshing} tintColor={colors.primary} />}
+          showsVerticalScrollIndicator={false}
+        >
           <View style={styles.eventCard}>
-            <View style={styles.eventCopy}>
-              <Text style={styles.eventEyebrow}>CLOUD ADOPTION SOLUTIONS</Text>
-              <Text style={styles.eventTitle}>{conferenceTitle}</Text>
-            </View>
-            <View style={styles.logoBox}>
-              <Image contentFit="contain" source={require('../../../assets/images/icon.png')} style={styles.logo} />
-            </View>
-            <View style={styles.divider} />
-            <View style={styles.eventDetails}>
-              <View style={styles.detailLine}><SymbolView name={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }} size={13} tintColor="#FFFFFF" /><Text style={styles.eventDetailText}>{conferenceDate}</Text></View>
-              <View style={styles.detailLine}><SymbolView name={{ ios: 'mappin.and.ellipse', android: 'location_on', web: 'location_on' }} size={13} tintColor="#FFFFFF" /><Text style={styles.eventDetailText}>{venueLine}</Text></View>
-              <View
-                style={styles.detailLine}>
-                <SymbolView name={{ ios: 'globe', android: 'language', web: 'language' }} size={13} tintColor="#FFFFFF" /><Text
-                  style={styles.eventDetailText}>{addressLine}</Text>
+            <View style={styles.eventTop}>
+              <View style={styles.eventCopy}>
+                <Text style={styles.eventEyebrow}>CLOUD ADOPTION SOLUTIONS</Text>
+                <Text accessibilityRole="header" style={styles.eventTitle}>
+                  {conferenceTitle}
+                </Text>
+              </View>
+              <View style={styles.logoBox}>
+                <Image accessibilityLabel="Conference logo" contentFit="contain" source={require('../../../assets/images/icon.png')} style={styles.logo} />
               </View>
             </View>
+            <View style={styles.divider} />
+            <View style={styles.detailLine}>
+              <SymbolView name={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }} size={16} tintColor={colors.onPrimary} />
+              <Text style={styles.eventDetailText}>{conferenceDate}</Text>
+            </View>
+            <View style={styles.detailLine}>
+              <SymbolView name={{ ios: 'mappin.and.ellipse', android: 'location_on', web: 'location_on' }} size={16} tintColor={colors.onPrimary} />
+              <Text style={styles.eventDetailText}>{venueLine}</Text>
+            </View>
+            {conference?.venue_address ? <Text style={styles.eventAddress}>{conference.venue_address}</Text> : null}
+            {mapUrl ? (
+              <Pressable accessibilityLabel="Open venue in maps" accessibilityRole="link" onPress={() => void openExternalUrl(mapUrl)} style={styles.mapLink}>
+                <Text style={styles.mapLinkText}>Open in Maps</Text>
+                <SymbolView name={{ ios: 'arrow.up.right', android: 'open_in_new', web: 'open_in_new' }} size={14} tintColor={colors.onPrimary} />
+              </Pressable>
+            ) : null}
           </View>
+
+          {error ? <Banner tone="error" message={`${error} Pull down to try again.`} /> : null}
+          {data?.partial ? <Banner tone="warning" message="Some details could not be loaded. Pull down to refresh." /> : null}
 
           <View style={styles.welcomeCard}>
-            <View style={styles.avatar}><Text style={styles.avatarText}>{userInitials}</Text></View>
-            <View style={styles.welcomeCopy}><Text style={styles.welcomeTitle}>Welcome back, {userName}</Text><Text style={styles.welcomeRole}>{[user?.company_name, user?.designation].filter(Boolean).join(' · ') || 'Attendee'}</Text></View>
-            <View style={styles.verified}><SymbolView name={{ ios: 'checkmark', android: 'check', web: 'check' }} size={10} tintColor="#FFFFFF" /><Text style={styles.verifiedText}>Verified</Text></View>
+            <Avatar name={user?.name} photoUrl={user?.photo_url} size={48} version={user?.photoVersion} />
+            <View style={styles.welcomeCopy}>
+              <Text numberOfLines={2} style={styles.welcomeTitle}>
+                Welcome, {user?.name || 'Attendee'}
+              </Text>
+              <Text numberOfLines={2} style={styles.welcomeRole}>
+                {[user?.designation, user?.company_name].filter(Boolean).join(' · ') || 'Attendee'}
+              </Text>
+            </View>
           </View>
 
-          <Text style={styles.sectionTitle}>Explore</Text>
-          <ExploreCard title="Agenda" detail={`${sessionCount} sessions across ${sessionDays || '—'} day${sessionDays === 1 ? '' : 's'}`} symbol={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }} tint="#F2ECFF" onPress={() => router.push('/agenda')} />
-          <ExploreCard title="Attendees" detail={`${attendeeCount} registered professionals`} symbol={{ ios: 'person.2', android: 'group', web: 'group' }} tint="#E8FBF6" onPress={() => router.push('/people')} />
-          <ExploreCard title="Infographics" detail="Live attendance & interest data" symbol={{ ios: 'chart.bar', android: 'bar_chart', web: 'bar_chart' }} tint="#F5EFFF" onPress={() => router.push('/charts')} />
+          <Text accessibilityRole="header" style={styles.sectionTitle}>
+            Explore
+          </Text>
+          <ExploreCard
+            detail={data ? `${agenda.length} session${agenda.length === 1 ? '' : 's'} across ${sessionDays} day${sessionDays === 1 ? '' : 's'}` : 'Sessions and speakers'}
+            onPress={() => router.replace('/agenda')}
+            symbol={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }}
+            title="Agenda"
+          />
+          <ExploreCard
+            detail={data?.totalAttendees != null ? `${data.totalAttendees} approved attendee${data.totalAttendees === 1 ? '' : 's'}` : 'Find and bookmark attendees'}
+            onPress={() => router.replace('/people')}
+            symbol={{ ios: 'person.2', android: 'group', web: 'group' }}
+            title="Attendees"
+          />
+          <ExploreCard
+            detail="Attendance and interest breakdown"
+            onPress={() => router.replace('/charts')}
+            symbol={{ ios: 'chart.bar', android: 'bar_chart', web: 'bar_chart' }}
+            title="Infographics"
+          />
 
           <View style={styles.statsRow}>
-            <Stat value={attendeeCount} label="Attendees" symbol={{ ios: 'person.2', android: 'group', web: 'group' }} />
-            <Stat value={sessionCount} label="Sessions" symbol={{ ios: 'book', android: 'menu_book', web: 'menu_book' }} />
-            <Stat value={sessionDays ? String(sessionDays) : '—'} label="Days" symbol={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }} />
+            <Stat label="Attendees" value={attendeeCount} />
+            <Stat label="Sessions" value={sessionCount} />
+            <Stat label="Days" value={dayCount} />
           </View>
         </ScrollView>
-
-        <View style={styles.tabBar}>
-          <View style={styles.tabActive}><SymbolView name={{ ios: 'house.fill', android: 'home', web: 'home' }} size={18} tintColor="#7B3FF0" /><Text style={styles.tabActiveText}>Home</Text></View>
-          <Pressable accessibilityRole="link" onPress={() => router.push('/agenda')} style={styles.tab}><SymbolView name={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }} size={18} tintColor="#64748B" /><Text style={styles.tabText}>Agenda</Text></Pressable>
-          <Pressable accessibilityRole="link" onPress={() => router.push('/charts')} style={styles.tab}><SymbolView name={{ ios: 'chart.bar', android: 'bar_chart', web: 'bar_chart' }} size={18} tintColor="#64748B" /><Text style={styles.tabText}>Charts</Text></Pressable>
-          <Pressable accessibilityRole="link" onPress={() => router.push('/people')} style={styles.tab}><SymbolView name={{ ios: 'person.2', android: 'group', web: 'group' }} size={18} tintColor="#64748B" /><Text style={styles.tabText}>People</Text></Pressable>
-          <Pressable accessibilityRole="link" onPress={() => router.push('/saved')} style={styles.tab}><SymbolView name={{ ios: 'bookmark', android: 'bookmark', web: 'bookmark' }} size={18} tintColor="#64748B" /><Text style={styles.tabText}>Saved</Text></Pressable>
-          <Pressable accessibilityRole="link" onPress={() => router.push('/profile')} style={styles.tab}><SymbolView name={{ ios: 'person', android: 'person', web: 'person' }} size={18} tintColor="#64748B" /><Text style={styles.tabText}>Profile</Text></Pressable>
-        </View>
+        <AttendeeTabBar />
       </SafeAreaView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#F7F8FC' }, safeArea: { flex: 1 }, content: { padding: 16, paddingBottom: 100 },
-  eventCard: { minHeight: 182, overflow: 'hidden', borderRadius: 16, padding: 16, backgroundColor: '#7337ED', shadowColor: '#6331D5', shadowOpacity: 0.28, shadowRadius: 11, shadowOffset: { width: 0, height: 5 }, elevation: 5 },
-  eventCopy: { paddingRight: 83 }, eventEyebrow: { color: '#DED0FF', fontSize: 9, fontWeight: '800', letterSpacing: 1.1 }, eventTitle: { color: '#FFFFFF', fontSize: 21, lineHeight: 24, fontWeight: '800', marginTop: 8 },
-  logoBox: { position: 'absolute', top: 14, right: 14, width: 62, height: 62, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' }, logo: { width: 53, height: 53 }, divider: { height: StyleSheet.hairlineWidth, marginTop: 12, backgroundColor: 'rgba(255,255,255,0.35)' },
-  eventDetails: { gap: 7, marginTop: 11 }, detailLine: { flexDirection: 'row', alignItems: 'center', gap: 8 }, eventDetailText: { color: '#FFFFFF', fontSize: 11, fontWeight: '600' },
-  welcomeCard: { marginTop: 15, minHeight: 68, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF', shadowColor: '#30415D', shadowOpacity: 0.08, shadowRadius: 9, shadowOffset: { width: 0, height: 3 }, elevation: 2 }, avatar: { width: 38, height: 38, borderRadius: 9, backgroundColor: '#7C3AED', alignItems: 'center', justifyContent: 'center' }, avatarText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' }, welcomeCopy: { flex: 1, marginLeft: 10 }, welcomeTitle: { color: '#182239', fontSize: 13, fontWeight: '800' }, welcomeRole: { color: '#718097', fontSize: 11, marginTop: 3 }, verified: { gap: 3, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 5, borderRadius: 13, backgroundColor: '#07A86C' }, verifiedText: { color: '#FFFFFF', fontSize: 9, fontWeight: '800' },
-  sectionTitle: { color: '#62718A', fontSize: 10, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.8, marginTop: 20, marginBottom: 10 },
-  exploreCard: { minHeight: 58, padding: 10, marginBottom: 9, borderRadius: 12, flexDirection: 'row', alignItems: 'center', backgroundColor: '#FBF9FF' }, exploreIcon: { width: 38, height: 38, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, exploreCopy: { flex: 1, marginLeft: 10 }, exploreTitle: { color: '#1E2940', fontSize: 13, fontWeight: '800' }, exploreDetail: { color: '#718097', fontSize: 10, marginTop: 3 }, arrowCircle: { width: 27, height: 27, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#EDE4FF' },
-  statsRow: { flexDirection: 'row', gap: 10, marginTop: 4 }, statCard: { flex: 1, minHeight: 83, padding: 11, borderRadius: 12, backgroundColor: '#FFFFFF', shadowColor: '#30415D', shadowOpacity: 0.06, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 1 }, statValue: { color: '#222D45', fontSize: 19, fontWeight: '800', marginTop: 7 }, statLabel: { color: '#758399', fontSize: 10, marginTop: 1 },
-  tabBar: { height: 71, paddingHorizontal: 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#E3E8F0', backgroundColor: '#FFFFFF' }, tab: { flex: 1, alignItems: 'center', gap: 3 }, tabActive: { flex: 1, alignItems: 'center', gap: 3 }, tabText: { color: '#64748B', fontSize: 8, fontWeight: '600' }, tabActiveText: { color: '#7B3FF0', fontSize: 8, fontWeight: '800' },
+  screen: { flex: 1, backgroundColor: colors.background },
+  flex: { flex: 1 },
+  content: { padding: layout.screenPadding, paddingBottom: spacing.xxxl, width: '100%', maxWidth: layout.maxContentWidth, alignSelf: 'center' },
+  pressed: { opacity: 0.8 },
+  eventCard: {
+    borderRadius: radius.lg,
+    padding: spacing.lg,
+    marginBottom: spacing.lg,
+    backgroundColor: '#6738E8',
+    experimental_backgroundImage: 'linear-gradient(135deg, #4D3DD7 0%, #8B38F0 100%)',
+  },
+  eventTop: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
+  eventCopy: { flex: 1 },
+  eventEyebrow: { color: '#E4D9FF', fontSize: 12, lineHeight: 16, fontWeight: '700', letterSpacing: 0.8 },
+  eventTitle: { color: colors.onPrimary, fontSize: 22, lineHeight: 28, fontWeight: '800', marginTop: spacing.xs },
+  logoBox: { width: 48, height: 48, borderRadius: radius.md, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  logo: { width: 34, height: 34 },
+  divider: { height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(255,255,255,0.35)', marginVertical: spacing.md },
+  detailLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xs + 2 },
+  eventDetailText: { color: colors.onPrimary, fontSize: 14, lineHeight: 20, fontWeight: '600', flex: 1 },
+  eventAddress: { color: '#EDE7FF', fontSize: 13, lineHeight: 18, marginLeft: spacing.xxl },
+  mapLink: { minHeight: touchTarget, flexDirection: 'row', alignItems: 'center', gap: spacing.xs + 2, alignSelf: 'flex-start', marginTop: spacing.xs },
+  mapLinkText: { color: colors.onPrimary, fontSize: 14, lineHeight: 20, fontWeight: '700', textDecorationLine: 'underline' },
+  welcomeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.lg,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    marginBottom: spacing.xl,
+    ...elevation.card,
+  },
+  welcomeCopy: { flex: 1 },
+  welcomeTitle: { ...typography.bodyStrong, fontSize: 16 },
+  welcomeRole: { ...typography.secondary, marginTop: 2 },
+  sectionTitle: { ...typography.sectionTitle, marginBottom: spacing.md },
+  exploreCard: {
+    minHeight: 68,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.md,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    marginBottom: spacing.md,
+    ...elevation.card,
+  },
+  exploreIcon: { width: 44, height: 44, borderRadius: radius.md, backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center' },
+  exploreCopy: { flex: 1 },
+  exploreTitle: { ...typography.bodyStrong },
+  exploreDetail: { ...typography.secondary, marginTop: 2 },
+  statsRow: { flexDirection: 'row', gap: spacing.md, marginTop: spacing.sm },
+  statCard: { flex: 1, alignItems: 'center', paddingVertical: spacing.lg, borderRadius: radius.lg, backgroundColor: colors.surface, ...elevation.card },
+  statValue: { fontSize: 22, lineHeight: 28, fontWeight: '800', color: colors.text },
+  statLabel: { ...typography.caption, marginTop: 2 },
 });
