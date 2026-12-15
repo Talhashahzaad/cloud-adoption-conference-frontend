@@ -6,6 +6,8 @@ import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'r
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Constants from 'expo-constants';
 
+import { ApiError } from '../../services/api';
+import NotificationPreference from '../../components/NotificationPreference';
 import AttendeeTabBar from '../../components/AttendeeTabBar';
 import Avatar from '../../components/ui/Avatar';
 import Button from '../../components/ui/Button';
@@ -74,7 +76,11 @@ export default function UserProfileScreen() {
       confirmLabel: 'Remove Photo',
       destructive: true,
       onConfirm: () => {
-        void removePhoto(token).catch(() => {
+        void removePhoto(token).catch((error) => {
+          if (error instanceof ApiError && error.status === 503) {
+            notify('Photo removal temporarily unavailable', 'Please try again later.');
+            return;
+          }
           notify('Photo removal could not be confirmed', 'Refresh your profile and try again when connected.');
         });
       },
@@ -163,6 +169,7 @@ export default function UserProfileScreen() {
             Account
           </Text>
           <View style={styles.card}>
+            {user?.token ? <NotificationPreference key={user.id} token={user.token} /> : null}
             <NavRow label="Change Password" onPress={() => router.push('/change-password')} />
             <NavRow destructive label="Delete Account" last onPress={() => router.push('/delete-account')} />
           </View>

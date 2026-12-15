@@ -1,6 +1,8 @@
+import FeedbackHost from '../../components/ui/FeedbackHost';
+import StateView from '../../components/ui/StateView';
 import * as theme from '../../theme/tokens';
 import * as DocumentPicker from 'expo-document-picker';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SymbolView } from 'expo-symbols';
 import { useRef, useState } from 'react';
@@ -274,7 +276,9 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
   const homeRoute = variant === 'superadmin' ? '/superadmin-dashboard' : '/admin-dashboard';
   const { user } = useAuth();
 
-  const [formVisible, setFormVisible] = useState(false);
+  const { create } = useLocalSearchParams<{ create?: string }>();
+  const [formVisible, setFormVisible] = useState(create === '1');
+  const formScroll = useRef<ScrollView>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [formError, setFormError] = useState('');
@@ -307,6 +311,7 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
     setAgendaForm((current) => ({ ...current, [key]: value }));
 
   const setField = (key: keyof typeof EMPTY_FORM) => (value: string) => {
+    setFormError('');
     setForm((current) => ({ ...current, [key]: value }));
     setFieldErrors((current) => (current[key] ? { ...current, [key]: undefined } : current));
   };
@@ -354,7 +359,7 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
     const errors = validateConference(form);
     setFieldErrors(errors);
     if (Object.keys(errors).length) {
-      setFormError('Please correct the highlighted fields.');
+      setFormError(Object.values(errors).filter(Boolean).join('\n'));
       return;
     }
     busyRef.current = true;
@@ -373,9 +378,14 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
       if (editingId) {
         await adminApi.updateConference(user.token, editingId, payload);
       } else {
-        await adminApi.createConference(user.token, payload);
+        const result = await adminApi.createConference(user.token, payload);
+        if (result.success !== true || !result.data?.id) {
+          setFormError('Creation could not be confirmed. Check the conference list before retrying.');
+          return;
+        }
       }
       setFormVisible(false);
+      notify('Conference saved', 'Your conference changes were saved.');
       await load();
     } catch (e) {
       if (e instanceof ApiError && e.kind === 'validation') {
@@ -385,6 +395,8 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
           if (message) serverErrors[key] = message;
         }
         setFieldErrors(serverErrors);
+        setFormError(Object.values(serverErrors).join('\n') || e.message);
+        return;
       }
       setFormError(errorMessage(e, 'Failed to save conference.'));
     } finally {
@@ -439,20 +451,24 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
     });
   };
 
+  const ticketRequest = useRef(0);
+  const templateBusy = useRef(false);
   const loadTickets = async (conference: ConferenceInfo) => {
     if (!user?.token) return;
     const token = user.token;
+    const requestId = ++ticketRequest.current;
     setTicketsLoading(true);
     setTicketsError('');
     try {
       // The endpoint pages 20 at a time; read them all so the list and its count are complete.
       const result = await fetchAllPages((page) => adminApi.tickets(token, conference.id, page));
+      if (requestId !== ticketRequest.current) return;
       setTickets(result.items);
       setTicketTotal(result.total);
     } catch (e) {
-      setTicketsError(errorMessage(e, 'Failed to load tickets.'));
+      if (requestId === ticketRequest.current) setTicketsError(errorMessage(e, 'Failed to load tickets.'));
     } finally {
-      setTicketsLoading(false);
+      if (requestId === ticketRequest.current) setTicketsLoading(false);
     }
   };
 
@@ -470,9 +486,13 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
     setUploadingName(file.name);
     try {
       const res = await adminApi.importTickets(user.token, conference.id, file);
+      if (res.success !== true) {
+        notify('Import not confirmed', 'Check the conference ticket list before retrying.', undefined, 'warning');
+        return;
+      }
       // Show the imported tickets straight away so the result is visible, not just announced.
       openTickets(conference);
-      notify('Tickets imported', res.message || `${file.name} was imported into "${conference.title}".`);
+      notify('Tickets imported', 'Import confirmed. The ticket list shows the current conference total.');
     } catch (e) {
       if (e instanceof ApiError && e.kind === 'validation') {
         const lines = importErrorLines(e);
@@ -484,6 +504,8 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
               : `${e.message} Nothing was imported from ${file.name}.`,
           lines,
         });
+      } else if (e instanceof ApiError && e.status === 503) {
+        notify('Ticket import temporarily unavailable', 'Keep your spreadsheet and try again later.');
       } else if (e instanceof ApiError && e.kind === 'too_large') {
         notify(
           'File too large for the server',
@@ -555,10 +577,15 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
   };
 
   const downloadTicketTemplate = async () => {
-    if (!user?.token || downloadingTemplate) return;
+    if (!user?.token || templateBusy.current) return;
+    templateBusy.current = true;
     setDownloadingTemplate(true);
     try {
       const { bytes } = await adminApi.ticketTemplate(user.token);
+      if (bytes.length < 4 || bytes[0] !== 80 || bytes[1] !== 75 || bytes[2] !== 3 || bytes[3] !== 4) {
+        notify('Download failed', 'The server did not return an Excel template.');
+        return;
+      }
       const outcome = await saveAndShareFile({
         bytes,
         fileName: 'ticket-import-template.xlsx',
@@ -566,15 +593,25 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
         uti: 'org.openxmlformats.spreadsheetml.sheet',
         dialogTitle: 'Ticket Import Template',
       });
-      if (outcome === 'saved') notify('Template ready', 'The ticket template was saved.');
+      notify('Template ready', outcome === 'saved' ? 'The ticket template was saved.' : 'The template was downloaded and the share sheet opened.');
     } catch (e) {
       notify('Download failed', errorMessage(e, 'Unable to download the ticket template.'));
     } finally {
+      templateBusy.current = false;
       setDownloadingTemplate(false);
     }
   };
 
+  const agendaRequest = useRef(0);
+  const closeAgenda = () => {
+    if (agendaSaving) return;
+    agendaRequest.current++;
+    setAgendaConference(null);
+  };
+
   const openAgenda = async (conference: ConferenceInfo) => {
+    const requestId = ++agendaRequest.current;
+    setAgendaListError('');
     setAgendaConference(conference);
     setAgendaFormVisible(false);
     setAgendas([]);
@@ -582,12 +619,14 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
     setAgendaLoading(true);
     try {
       const res = await agendaApi.list(user.token, conference.id);
-      setAgendas(res.data || []);
+      if (requestId !== agendaRequest.current) return;
+      if (!Array.isArray(res.data) || res.data.some(row => !row?.id)) throw new Error('Invalid agenda response');
+      setAgendas(res.data);
       setAgendaListError('');
     } catch (e) {
-      setAgendaListError(errorMessage(e, 'Failed to load agenda.'));
+      if (requestId === agendaRequest.current) setAgendaListError(errorMessage(e, 'Failed to load agenda.'));
     } finally {
-      setAgendaLoading(false);
+      if (requestId === agendaRequest.current) setAgendaLoading(false);
     }
   };
 
@@ -625,6 +664,10 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
       setAgendaFormError('Choose a valid session date.');
       return;
     }
+    if (!editingAgendaId && agendaForm.session_date < todayDateOnly()) {
+      setAgendaFormError('New sessions must be dated today or later.');
+      return;
+    }
     busyRef.current = true;
     setAgendaFormError('');
     setAgendaSaving(true);
@@ -643,8 +686,8 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
         await agendaApi.create(user.token, agendaConference.id, payload);
       }
       setAgendaFormVisible(false);
-      const res = await agendaApi.list(user.token, agendaConference.id);
-      setAgendas(res.data || []);
+      notify('Agenda updated', 'Your session was saved.');
+      await openAgenda(agendaConference);
     } catch (e) {
       setAgendaFormError(errorMessage(e, 'Failed to save session.'));
     } finally {
@@ -696,9 +739,9 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
           <View style={styles.titleRow}>
             <View>
               <Text style={styles.title}>Conferences</Text>
-              <Text style={styles.subtitle}>
+              {conferenceList.data ? <Text style={styles.subtitle}>
                 {conferences.length} conference{conferences.length === 1 ? '' : 's'}
-              </Text>
+              </Text> : null}
             </View>
             <View style={styles.topActions}>
               <Pressable accessibilityLabel="Download ticket template" accessibilityRole="button" accessibilityState={{ busy: downloadingTemplate }} disabled={downloadingTemplate} onPress={() => void downloadTicketTemplate()} style={[styles.templateButton, downloadingTemplate && styles.dimmed]}>
@@ -715,11 +758,11 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
             <View accessibilityLiveRegion="polite" accessibilityRole="progressbar" style={styles.uploadBanner}>
               <ActivityIndicator color={theme.colors.primary} />
               <Text numberOfLines={2} style={styles.uploadText}>
-                Uploading {uploadingName}…
+                Uploading {uploadingName} and waiting for ticket validation…
               </Text>
             </View>
           ) : null}
-          {loading && !conferences.length ? <Text style={styles.stateText}>Loading conferences...</Text> : null}
+          {loading && !conferences.length ? <StateView kind="loading" message="Loading conferences…" /> : null}
           {listError ? (
             <View style={styles.errorBlock}>
               <Text accessibilityRole="alert" style={[styles.stateText, styles.errorText]}>{listError}</Text>
@@ -747,16 +790,17 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
           ))}
         </ScrollView>
 
-        <Modal transparent visible={formVisible} animationType="slide" onRequestClose={() => setFormVisible(false)}>
+        <Modal transparent visible={formVisible} animationType="slide" onRequestClose={() => { if (!saving) setFormVisible(false); }}>
           <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalBackdrop}>
             <View style={styles.modalCard}>
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>{editingId ? 'Edit Conference' : 'Create Conference'}</Text>
-                <Pressable accessibilityLabel="Close" onPress={() => setFormVisible(false)} hitSlop={10}>
+                <Pressable accessibilityLabel="Close" disabled={saving} onPress={() => setFormVisible(false)} hitSlop={10}>
                   <Text style={styles.modalClose}>✕</Text>
                 </Pressable>
               </View>
-              <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+              <ScrollView ref={formScroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}
+                onContentSizeChange={() => { if (formError) formScroll.current?.scrollToEnd({ animated: false }); }}>
                 <FormField label="Conference Name" value={form.title} onChangeText={setField('title')} placeholder="Cloud Adoption Summit 2026" error={fieldErrors.title} autoCapitalize="words" />
                 <DateField label="Conference Date" required value={form.conference_date} onChange={setField('conference_date')} error={fieldErrors.conference_date} minimumDate={form.active_start_date || undefined} />
                 <FormField label="Venue Name" value={form.venue_name} onChangeText={setField('venue_name')} placeholder="Hyatt Regency" error={fieldErrors.venue_name} autoCapitalize="words" />
@@ -782,9 +826,9 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
                   ))}
                 </View>
 
-                {formError ? <Text style={styles.formError}>{formError}</Text> : null}
+                {formError ? <Text accessibilityRole="alert" style={styles.formError}>{formError}</Text> : null}
 
-                <Pressable disabled={saving} onPress={saveConference} style={styles.saveButton}>
+                <Pressable accessibilityRole="button" accessibilityState={{ busy: saving, disabled: saving }} disabled={saving} onPress={saveConference} style={styles.saveButton}>
                   <Text style={styles.saveText}>
                     {saving ? 'Saving...' : editingId ? 'Update Conference' : 'Create Conference'}
                   </Text>
@@ -798,7 +842,7 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
           transparent
           visible={agendaConference !== null}
           animationType="slide"
-          onRequestClose={() => setAgendaConference(null)}
+          onRequestClose={closeAgenda}
         >
           <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalBackdrop}>
             <View style={styles.modalCard}>
@@ -806,7 +850,7 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
                 <Text style={styles.modalTitle} numberOfLines={1}>
                   Agenda · {agendaConference?.title}
                 </Text>
-                <Pressable accessibilityLabel="Close" onPress={() => setAgendaConference(null)} hitSlop={10}>
+                <Pressable accessibilityLabel="Close" onPress={closeAgenda} hitSlop={10}>
                   <Text style={styles.modalClose}>✕</Text>
                 </Pressable>
               </View>
@@ -814,7 +858,7 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
               <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
                 {!agendaFormVisible ? (
                   <>
-                    <Pressable onPress={openAgendaCreate} style={styles.saveButton}>
+                    <Pressable disabled={agendaLoading} onPress={openAgendaCreate} style={styles.saveButton}>
                       <Text style={styles.saveText}>＋ Add Session</Text>
                     </Pressable>
 
@@ -889,7 +933,7 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
                         {agendaSaving ? 'Saving...' : editingAgendaId ? 'Update Session' : 'Add Session'}
                       </Text>
                     </Pressable>
-                    <Pressable onPress={() => setAgendaFormVisible(false)} style={[styles.saveButton, { backgroundColor: '#EFF1F7', marginTop: -10 }]}>
+                    <Pressable disabled={agendaSaving} onPress={() => setAgendaFormVisible(false)} style={[styles.saveButton, { backgroundColor: '#EFF1F7', marginTop: -10 }]}>
                       <Text style={[styles.saveText, { color: theme.colors.textMuted }]}>Back to Sessions</Text>
                     </Pressable>
                   </>
@@ -897,13 +941,14 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
               </ScrollView>
             </View>
           </KeyboardAvoidingView>
+          {agendaConference ? <FeedbackHost sheet /> : null}
         </Modal>
 
         <Modal
           transparent
           visible={ticketsConference !== null}
           animationType="slide"
-          onRequestClose={() => setTicketsConference(null)}
+          onRequestClose={() => { ticketRequest.current++; setTicketsConference(null); }}
         >
           <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalBackdrop}>
             <View style={styles.modalCard}>
@@ -912,13 +957,13 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
                   <Text style={styles.modalTitle} numberOfLines={1}>Tickets · {ticketsConference?.title}</Text>
                   {!ticketsLoading && !ticketsError ? <Text style={styles.ticketCount}>{ticketTotal} ticket{ticketTotal === 1 ? '' : 's'}</Text> : null}
                 </View>
-                <Pressable accessibilityLabel="Close tickets" onPress={() => setTicketsConference(null)} hitSlop={10}>
+                <Pressable accessibilityLabel="Close tickets" onPress={() => { ticketRequest.current++; setTicketsConference(null); }} hitSlop={10}>
                   <Text style={styles.modalClose}>✕</Text>
                 </Pressable>
               </View>
 
               <ScrollView showsVerticalScrollIndicator={false}>
-                {ticketsLoading ? <Text style={styles.stateText}>Loading tickets...</Text> : null}
+                {ticketsLoading ? <StateView kind="loading" message="Loading tickets…" /> : null}
                 {ticketsError ? <Text style={[styles.stateText, { color: theme.colors.danger }]}>{ticketsError}</Text> : null}
                 {!ticketsLoading && !ticketsError && !tickets.length ? <Text style={styles.stateText}>No tickets have been imported for this conference yet.</Text> : null}
                 {tickets.map((ticket) => (
@@ -935,6 +980,7 @@ export default function AdminEventsScreen({ variant = 'admin' }: Props) {
               </ScrollView>
             </View>
           </KeyboardAvoidingView>
+          {ticketsConference ? <FeedbackHost sheet /> : null}
         </Modal>
 
         <Modal transparent visible={importReport !== null} animationType="fade" onRequestClose={() => setImportReport(null)}>
@@ -1084,7 +1130,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 10,
   },
-  modalTitle: { color: theme.colors.text, fontSize: 16, fontWeight: '800' },
+  modalTitle: { flexShrink: 1, color: theme.colors.text, fontSize: 16, fontWeight: '800' },
   modalClose: { color: theme.colors.textMuted, fontSize: 16, fontWeight: '700', padding: 4 },
   ticketCount: { color: theme.colors.textMuted, fontSize: theme.typography.secondary.fontSize, marginTop: 2 },
   ticketCard: { borderWidth: 1, borderColor: theme.colors.border, borderRadius: 10, padding: theme.spacing.md, marginBottom: 9, backgroundColor: '#FBFBFD' },

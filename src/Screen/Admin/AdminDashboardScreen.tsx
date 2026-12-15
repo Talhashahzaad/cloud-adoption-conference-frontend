@@ -1,3 +1,4 @@
+import StateView from '../../components/ui/StateView';
 import * as theme from '../../theme/tokens';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -53,7 +54,8 @@ export default function AdminDashboardScreen() {
   const [attendeeCount, setAttendeeCount] = useState<number | null>(null);
   const [recentRegistrations, setRecentRegistrations] = useState<RegistrationEntry[]>([]);
 
-  const loadDashboardData = useCallback(async () => {
+  const [refreshing, setRefreshing] = useState(true);
+  const loadDashboardData = useCallback(async (active: () => boolean) => {
     if (!token) {
       setPendingCount(null);
       setAttendeeCount(null);
@@ -64,6 +66,7 @@ export default function AdminDashboardScreen() {
     try {
       // Every page is read so the pending count stays correct beyond the first 100 registrations.
       const result = await fetchAllPages((page) => registrationApi.list(token, undefined, page));
+      if (!active()) return;
       const registrations = result.items;
       setAttendeeCount(result.total);
       const pendingEntries = registrations.filter(
@@ -84,13 +87,14 @@ export default function AdminDashboardScreen() {
 
       setRecentRegistrations([...priorityEntries, ...additionalEntries].slice(0, 2));
     } catch {
+      if (!active()) return;
       setPendingCount(null);
       setAttendeeCount(null);
       setRecentRegistrations([]);
     }
   }, [token]);
 
-  const loadActiveConferenceCount = useCallback(async () => {
+  const loadActiveConferenceCount = useCallback(async (active: () => boolean) => {
     if (!token) {
       setActiveConferenceCount(null);
       return;
@@ -98,18 +102,24 @@ export default function AdminDashboardScreen() {
 
     try {
       const conferences = (await fetchAllPages((page) => adminApi.conferences(token, page))).items;
+      if (!active()) return;
       setActiveConferenceCount(
         conferences.filter((conference) => conference.status === 'active').length,
       );
     } catch {
-      setActiveConferenceCount(null);
+      if (active()) setActiveConferenceCount(null);
     }
   }, [token]);
 
   useFocusEffect(
     useCallback(() => {
-      void loadDashboardData();
-      void loadActiveConferenceCount();
+      let mounted = true;
+      const active = () => mounted;
+      setRefreshing(true);
+      void Promise.all([loadDashboardData(active), loadActiveConferenceCount(active)]).then(() => {
+        if (mounted) setRefreshing(false);
+      });
+      return () => { mounted = false; };
     }, [loadActiveConferenceCount, loadDashboardData]),
   );
 
@@ -135,9 +145,17 @@ export default function AdminDashboardScreen() {
             Cloud Adoption Solutions
           </Text>
 
+          {refreshing && pendingCount === null && activeConferenceCount === null ? (
+            <StateView kind="loading" message="Loading dashboard…" />
+          ) : null}
+          {!refreshing && (pendingCount === null || activeConferenceCount === null) ? (
+            <Text accessibilityRole="alert" style={{ color: theme.colors.danger, marginBottom: theme.spacing.md }}>
+              Some dashboard figures are unavailable. Reopen the dashboard to refresh.
+            </Text>
+          ) : null}
           <MetricCard icon={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }}
             value={activeConferenceCount === null ? '–' : String(activeConferenceCount)} title="Active Conferences"
-            detail="Currently running" backgroundColor={theme.colors.primarySoft}
+            detail="Marked active by staff" backgroundColor={theme.colors.primarySoft}
             tintColor={theme.colors.primary}
             onPress={() => router.push('/admin-events')} />
 
@@ -156,7 +174,7 @@ export default function AdminDashboardScreen() {
             <Pressable
               accessibilityLabel="Create conference"
               accessibilityRole="button"
-              onPress={() => router.push('/admin-events')}
+              onPress={() => router.push('/admin-events?create=1')}
               style={[styles.actionCard, styles.createCard]}
             >
               <View style={[styles.actionIcon, styles.createIcon]}>

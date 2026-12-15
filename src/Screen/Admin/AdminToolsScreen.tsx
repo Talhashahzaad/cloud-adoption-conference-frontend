@@ -2,7 +2,8 @@ import * as theme from '../../theme/tokens';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SymbolView } from 'expo-symbols';
-import { Alert, ScrollView, Pressable, StyleSheet, Text, View } from 'react-native';
+import { notify } from '../../utils/dialogs';
+import { ScrollView, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import ExportDataLoader, { ExportDataConfirmation } from '../../components/ExportDataLoader';
 import { useAuth } from '../../context/AuthContext';
@@ -42,7 +43,7 @@ export default function AdminToolsScreen() {
       router.push('/admin-notifications');
       return;
     }
-    Alert.alert(tool.title, 'This tool will be available soon.');
+    notify(tool.title, 'This tool will be available soon.');
   };
 
   return (

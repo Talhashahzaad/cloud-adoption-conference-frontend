@@ -62,37 +62,43 @@ export function subscribeToFcmTokenRefresh(callback: (token: string) => void): (
   return onTokenRefresh(getMessaging(), callback);
 }
 
-/**
- * Associates this device with the signed-in account.
- *
- * The local record is keyed by user id. Previously only the token was remembered, so when a
- * sign-out failed to reach the server and a different person signed in on the same phone, the
- * registration was skipped and their notifications kept going to the previous account.
- */
-export async function registerDeviceForUser(authToken: string, userId: number, knownDeviceToken?: string): Promise<void> {
-  if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
-  try {
-    const deviceToken = knownDeviceToken ?? (await requestFcmPermissionAndGetToken());
-    if (!deviceToken) return;
-
-    const existing = await loadPushRegistration();
-    if (existing && existing.userId === userId && existing.deviceToken === deviceToken) return;
-
-    await api.registerDeviceToken(authToken, deviceToken, Platform.OS);
-    await savePushRegistration({ userId, deviceToken });
-  } catch {
-    // Push is best effort; a failure here must never block sign-in.
-  }
+// Serialize ownership changes with logout, without waiting on native permission prompts.
+let pending = Promise.resolve();
+function enqueue(operation: () => Promise<void>) {
+  pending = pending.then(operation).catch(() => undefined);
+  return pending;
 }
 
-/** Removes the server-side association before the session token is revoked. Best effort. */
-export async function unregisterDeviceForUser(authToken: string): Promise<void> {
-  const existing = await loadPushRegistration();
-  if (!existing) return;
-  await clearPushRegistration().catch(() => undefined);
-  try {
+export async function registerDeviceForUser(
+  authToken: string,
+  userId: number,
+  isCurrent: () => boolean,
+  knownDeviceToken?: string,
+): Promise<void> {
+  const platform = Platform.OS;
+  if (platform !== 'ios' && platform !== 'android') return;
+  const deviceToken = knownDeviceToken ?? (await requestFcmPermissionAndGetToken());
+  if (!deviceToken || !isCurrent()) return;
+
+  await enqueue(async () => {
+    const previous = await loadPushRegistration();
+    if (!isCurrent()) return;
+    // Re-post on login even if cached locally. The server may have removed the association.
+    if (knownDeviceToken && previous?.userId === userId && previous.deviceToken === deviceToken) return;
+    await api.registerDeviceToken(authToken, deviceToken, platform);
+    await savePushRegistration({ userId, deviceToken });
+    if (previous?.userId === userId && previous.deviceToken !== deviceToken) {
+      await api.unregisterDeviceToken(authToken, previous.deviceToken);
+    }
+  });
+}
+
+/** Best effort while the session is still valid. */
+export function unregisterDeviceForUser(authToken: string): Promise<void> {
+  return enqueue(async () => {
+    const existing = await loadPushRegistration();
+    if (!existing) return;
+    await clearPushRegistration().catch(() => undefined);
     await api.unregisterDeviceToken(authToken, existing.deviceToken);
-  } catch {
-    // Offline or already revoked: the local record is still dropped so the next sign-in re-registers.
-  }
+  });
 }

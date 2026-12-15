@@ -18,6 +18,7 @@ export type ApiErrorKind =
 export type FieldErrors = Record<string, string[]>;
 
 export type ApiResponse<T = unknown> = {
+  serverDate?: string;
   success?: boolean;
   message?: string;
   code?: string;
@@ -70,7 +71,7 @@ export function isApiError(error: unknown): error is ApiError {
 /** Message safe to show a user for any thrown value. */
 export function errorMessage(error: unknown, fallback = 'Something went wrong. Please try again.'): string {
   if (error instanceof ApiError) return error.message;
-  if (error instanceof Error && error.message) return error.message;
+
   return fallback;
 }
 
@@ -107,6 +108,7 @@ export function resolveUrl(path: string): string {
 }
 
 function defaultMessage(kind: ApiErrorKind, status: number): string {
+  if (status === 503) return 'This service is temporarily unavailable. Please try again later.';
   switch (kind) {
     case 'unauthorized':
       return 'Your session has expired. Please sign in again.';
@@ -125,7 +127,7 @@ function defaultMessage(kind: ApiErrorKind, status: number): string {
     case 'server':
       return 'The server ran into a problem. Please try again shortly.';
     default:
-      return `Request failed (${status}).`;
+      return 'We could not complete this request. Please check your details.';
   }
 }
 
@@ -141,15 +143,21 @@ function kindForStatus(status: number): ApiErrorKind {
   return 'http';
 }
 
+function safeMessage(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 600 ||
+      /SQLSTATE|stack trace|exception|bearer\s|password=|\.php:\d|<html|\bat \w+\.\w+ \(|api[_-]?key|authorization:|\{".*":/i.test(value)) return '';
+  return value.trim();
+}
+
 function parseFieldErrors(value: unknown): FieldErrors {
   if (!value || typeof value !== 'object') return {};
   const result: FieldErrors = {};
   for (const [field, messages] of Object.entries(value as Record<string, unknown>)) {
     if (Array.isArray(messages)) {
-      const texts = messages.filter((item): item is string => typeof item === 'string');
+      const texts = messages.map(safeMessage).filter(Boolean);
       if (texts.length) result[field] = texts;
-    } else if (typeof messages === 'string') {
-      result[field] = [messages];
+    } else if (safeMessage(messages)) {
+      result[field] = [safeMessage(messages)];
     }
   }
   return result;
@@ -159,8 +167,8 @@ function parseFieldErrors(value: unknown): FieldErrors {
 export function toApiError(status: number, payload: unknown, retryAfterHeader?: string | null): ApiError {
   const body = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
   const kind = kindForStatus(status);
-  const fieldErrors = parseFieldErrors(body.errors);
-  const serverMessage = typeof body.message === 'string' ? body.message.trim() : '';
+  const fieldErrors = status === 422 ? parseFieldErrors(body.errors) : {};
+  const serverMessage = safeMessage(body.message);
   const firstFieldMessage = Object.values(fieldErrors)[0]?.[0];
 
   // Server faults never surface backend text: it may carry exception detail.
@@ -179,9 +187,9 @@ export function toApiError(status: number, payload: unknown, retryAfterHeader?: 
   });
 }
 
-type RawResult = { response: Response; url: string };
+type RawResult = { response: Response; text: string; bytes?: Uint8Array };
 
-async function send(path: string, options: RequestOptions): Promise<RawResult> {
+async function send(path: string, options: RequestOptions, binary = false): Promise<RawResult> {
   const { method = 'GET', token, body, form, signal, timeoutMs, accept = 'application/json' } = options;
   const url = resolveUrl(path);
 
@@ -216,7 +224,9 @@ async function send(path: string, options: RequestOptions): Promise<RawResult> {
       body: form ?? (body ? JSON.stringify(body) : undefined),
       signal: controller.signal,
     });
-    return { response, url };
+    // Keep the abort deadline active through the body download as well as the headers.
+    if (binary && response.ok) return { response, text: '', bytes: new Uint8Array(await response.arrayBuffer()) };
+    return { response, text: await response.text() };
   } catch (cause) {
     if (timedOut) {
       throw new ApiError('The server took too long to respond. Please try again.', { kind: 'timeout' });
@@ -224,9 +234,9 @@ async function send(path: string, options: RequestOptions): Promise<RawResult> {
     if (signal?.aborted) {
       throw new ApiError('Request cancelled.', { kind: 'cancelled' });
     }
-    // Multipart encoding problems are programming errors, not connectivity: keep their text for diagnosis.
+    // Keep native multipart exception details out of user-facing feedback.
     if (cause instanceof Error && /FormData/i.test(cause.message)) {
-      throw new ApiError(`The file could not be prepared for upload (${cause.message}).`, { kind: 'http' });
+      throw new ApiError('The file could not be prepared for upload. Choose it again.', { kind: 'http' });
     }
     throw new ApiError("Can't reach the server. Check your connection and try again.", { kind: 'network' });
   } finally {
@@ -243,11 +253,10 @@ function reportUnauthorized(error: ApiError, options: RequestOptions): void {
 
 /** JSON request. Resolves with the parsed envelope, rejects with ApiError. */
 export async function request<T = unknown>(path: string, options: RequestOptions = {}): Promise<ApiResponse<T>> {
-  const { response } = await send(path, options);
+  const { response, text } = await send(path, options);
 
   let payload: unknown = {};
   try {
-    const text = await response.text();
     payload = text ? JSON.parse(text) : {};
   } catch {
     // A non-JSON body (proxy error page, 413 from the web server) is handled by status below.
@@ -261,6 +270,14 @@ export async function request<T = unknown>(path: string, options: RequestOptions
     reportUnauthorized(error, options);
     throw error;
   }
+  if (response.status !== 204 && (Array.isArray(payload) || !('data' in envelope || 'message' in envelope || 'success' in envelope || 'token' in envelope))) {
+    throw new ApiError('The server returned an unexpected response. Please refresh before trying again.', { kind: 'http' });
+  }
+  if (envelope.message) envelope.message = safeMessage(envelope.message);
+  if (envelope.success !== undefined && typeof envelope.success !== 'boolean') {
+    throw new ApiError('We could not confirm the server response. Refresh before retrying.', { kind: 'http' });
+  }
+  if (path.startsWith('/conferences/')) envelope.serverDate = response.headers.get('Date') ?? undefined;
   return envelope;
 }
 
@@ -273,13 +290,13 @@ export async function requestBytes(
   // header Laravel answers an expired token with a redirect to the login route (which then fails
   // as 405) instead of a 401, and the session would never be recognised as ended.
   const accept = options.accept ? `application/json, ${options.accept}` : 'application/json, */*';
-  const { response } = await send(path, { ...options, accept });
+  const { response, bytes, text } = await send(path, { ...options, accept }, true);
   const contentType = response.headers.get('content-type') ?? '';
 
   if (!response.ok) {
     let payload: unknown = {};
     try {
-      payload = contentType.includes('json') ? await response.json() : {};
+      payload = contentType.includes('json') ? JSON.parse(text) : {};
     } catch {
       payload = {};
     }
@@ -289,9 +306,9 @@ export async function requestBytes(
   }
 
   // An HTML body on a download route means an intermediary answered instead of the API.
-  if (contentType.includes('text/html')) {
+  if (!bytes?.length || /html|json/i.test(contentType)) {
     throw new ApiError('The server returned an unexpected page instead of the file.', { kind: 'http', status: response.status });
   }
 
-  return { bytes: new Uint8Array(await response.arrayBuffer()), contentType };
+  return { bytes, contentType };
 }

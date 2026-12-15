@@ -225,9 +225,7 @@ export default function AdminEditScreen() {
       router.replace('/superadmin-admin-users');
     } catch (requestError) {
       setError(
-        requestError instanceof Error
-          ? requestError.message
-          : 'Unable to update admin.'
+        errorMessage(requestError, 'Unable to update admin.')
       );
     } finally {
       setIsSaving(false);

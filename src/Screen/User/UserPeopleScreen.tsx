@@ -8,7 +8,10 @@ import AttendeeTabBar from '../../components/AttendeeTabBar';
 import { useAuth } from '../../context/AuthContext';
 import { useApiData } from '../../hooks/useApiData';
 import { useBookmarkToggle } from '../../hooks/useBookmarkToggle';
-import { api, fetchAllPages, type BookmarkItem } from '../../services/api';
+import { ApiError } from '../../services/http';
+import { conferenceData, savedData } from '../../services/conferenceAccess';
+import Banner from '../../components/ui/Banner';
+import { api, fetchAllPages } from '../../services/api';
 import { colors, layout } from '../../theme/tokens';
 import PeopleDirectory, { type Person } from '../Common/PeopleDirectory';
 
@@ -20,13 +23,15 @@ export default function UserPeopleScreen() {
 
   const { data, loading, refreshing, error, reload, refresh, setData } = useApiData<Person[]>(
     token
-      ? async () => {
+      ? () => conferenceData(token, user?.conference_id, async () => {
           const [attendees, bookmarks] = await Promise.all([
             fetchAllPages((page) => api.myAttendees(token, page)),
-            // The directory is still useful if bookmarks fail to load; they just show as not saved.
-            api.bookmarks(token).catch(() => ({ data: [] as BookmarkItem[] })),
+            savedData(token).catch(error => {
+              if (error instanceof ApiError && [401, 403, 404].includes(error.status)) throw error;
+              return null;
+            }),
           ]);
-          const savedIds = new Set((bookmarks.data ?? []).map((bookmark) => bookmark.attendee?.id));
+          const savedIds = new Set(bookmarks?.map((bookmark) => bookmark.attendee.id));
           return attendees.items
             .filter((item) => item.user?.id !== ownId)
             .map((item) => ({
@@ -41,14 +46,15 @@ export default function UserPeopleScreen() {
               // LinkedIn comes from the attendee record itself, independent of bookmark state.
               linkedin: item.user?.linkedin_url,
               photoUrl: item.user?.photo_url,
-              saved: savedIds.has(item.registration_id),
+              saved: bookmarks ? savedIds.has(item.registration_id) : undefined,
             }));
-        }
+        })
       : null,
-    [token, ownId, user?.photoVersion],
+    [token, user?.conference_id, ownId, user?.photoVersion],
   );
 
   const people = data ?? [];
+  const savesUnavailable = people.some(person => person.saved === undefined);
 
   const onSettled = useCallback(
     (registrationId: number, saved: boolean) => {
@@ -58,7 +64,7 @@ export default function UserPeopleScreen() {
   );
   const { toggle, savingIds } = useBookmarkToggle(token, onSettled);
 
-  const selectedPerson = selected ? people.find((person) => person.id === selected.person.id) ?? selected.person : null;
+  const selectedPerson = selected ? people.find((person) => person.id === selected.person.id) ?? null : null;
   const detail: AttendeeDetail | null = selectedPerson
     ? {
         registrationId: selectedPerson.id,
@@ -80,6 +86,7 @@ export default function UserPeopleScreen() {
       <StatusBar style="dark" />
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
         <View style={styles.content}>
+          {savesUnavailable ? <Banner tone="warning" message="Bookmarks could not be loaded. Pull down to retry." /> : null}
           <PeopleDirectory
             data={people}
             emptyMessage="Other approved attendees of your conference will appear here."
@@ -89,7 +96,7 @@ export default function UserPeopleScreen() {
             onRefresh={() => void refresh()}
             onRetry={() => void reload()}
             onSelect={(person, index) => setSelected({ person, index })}
-            onToggleSave={(person) => void toggle(person.id, !!person.saved)}
+            onToggleSave={savesUnavailable ? undefined : (person) => void toggle(person.id, !!person.saved)}
             refreshing={refreshing}
             savingIds={savingIds}
           />
@@ -98,7 +105,7 @@ export default function UserPeopleScreen() {
         <AttendeeDetailSheet
           attendee={detail}
           onClose={() => setSelected(null)}
-          onToggleSave={selectedPerson ? () => void toggle(selectedPerson.id, !!selectedPerson.saved) : undefined}
+          onToggleSave={!savesUnavailable && selectedPerson ? () => void toggle(selectedPerson.id, !!selectedPerson.saved) : undefined}
           saved={!!selectedPerson?.saved}
         />
       </SafeAreaView>

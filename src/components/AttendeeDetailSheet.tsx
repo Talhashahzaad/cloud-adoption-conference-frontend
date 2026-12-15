@@ -1,3 +1,4 @@
+import FeedbackHost from './ui/FeedbackHost';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SymbolView } from 'expo-symbols';
 
@@ -85,6 +86,7 @@ export default function AttendeeDetailSheet({ attendee, onClose, saved, onToggle
           ) : null}
         </View>
       </View>
+      {attendee ? <FeedbackHost sheet /> : null}
     </Modal>
   );
 }

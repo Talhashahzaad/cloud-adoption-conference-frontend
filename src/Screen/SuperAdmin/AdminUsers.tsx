@@ -1,3 +1,4 @@
+import { errorMessage } from '../../services/http';
 import * as theme from '../../theme/tokens';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
@@ -54,11 +55,12 @@ export default function AdminUsers() {
     try {
       const response = await apiRequest<AdminRecord[] | { data?: AdminRecord[] }>(endpoint, { token: token });
       const payload = response.data;
-      const records = Array.isArray(payload) ? payload : payload?.data || [];
+      const records = Array.isArray(payload) ? payload : payload?.data;
+      if (!Array.isArray(records) || records.some(item => !item?.id)) throw new Error('Invalid admin list');
       setAdmins(records.map(toAdminRow));
     } catch (requestError) {
       setAdmins([]);
-      setError(requestError instanceof Error ? requestError.message : 'Unable to load admin users.');
+      setError(errorMessage(requestError, 'Unable to load admin users.'));
     } finally {
       setIsLoading(false);
     }

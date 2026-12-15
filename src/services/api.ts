@@ -194,7 +194,10 @@ export async function fetchAllPages<T>(
   let total = 0;
   for (let page = 1; page <= maxPages; page += 1) {
     const response = await fetchPage(page);
-    const rows = Array.isArray(response.data) ? response.data : [];
+    if (!Array.isArray(response.data) || response.data.some(row => row == null)) {
+      throw new Error('Invalid list response');
+    }
+    const rows = response.data;
     items.push(...rows);
     total = response.meta?.total ?? items.length;
     const lastPage = response.meta?.last_page ?? 1;
@@ -256,11 +259,25 @@ export const api = {
       notifyUnauthorized: false,
     }),
 
+  async notificationPreference(token: string, enabled?: boolean): Promise<boolean> {
+    const response = await request<{ push_notifications_enabled: boolean }>('/me/notifications', {
+      token,
+      method: enabled === undefined ? 'GET' : 'PUT',
+      body: enabled === undefined ? undefined : { push_notifications_enabled: enabled },
+    });
+    const saved = response.data?.push_notifications_enabled;
+    if (response.success !== true || typeof saved !== 'boolean') {
+      throw new Error('Notification preference could not be confirmed.');
+    }
+    return saved;
+  },
+
   registerDeviceToken: (authToken: string, deviceToken: string, platform: 'ios' | 'android') =>
     request('/device-token', {
       method: 'POST',
       token: authToken,
       body: { token: deviceToken, platform },
+      timeoutMs: 8000,
       notifyUnauthorized: false,
     }),
 

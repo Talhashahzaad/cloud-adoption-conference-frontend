@@ -1,4 +1,4 @@
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import { colors, spacing, typography } from '../../theme/tokens';
 import Button from './Button';
@@ -13,7 +13,7 @@ export default function StateView(props: Props) {
   if (props.kind === 'loading') {
     return (
       <View style={styles.container} accessibilityRole="progressbar" accessibilityLabel={props.message ?? 'Loading'}>
-        <ActivityIndicator color={colors.primary} size="large" />
+        {[100, 82, 94].map(width => <View key={width} style={{ width: `${width}%`, height: 16, borderRadius: 8, backgroundColor: colors.divider }} />)}
         {props.message ? <Text style={styles.message}>{props.message}</Text> : null}
       </View>
     );
@@ -26,11 +26,15 @@ export default function StateView(props: Props) {
       </View>
     );
   }
+  const unavailable = props.message.startsWith('Conference unavailable.');
+  const heading = unavailable ? 'Conference unavailable'
+    : props.message.startsWith("Can't reach") ? 'Connection unavailable'
+    : props.message.includes('temporarily unavailable') ? 'Service unavailable' : 'Unable to load';
   return (
     <View style={styles.container} accessibilityRole="alert">
-      <Text style={styles.title}>Something went wrong</Text>
-      <Text style={styles.message}>{props.message}</Text>
-      {props.onRetry ? <Button label="Try Again" variant="secondary" onPress={props.onRetry} style={styles.retry} /> : null}
+      <Text style={styles.title}>{heading}</Text>
+      <Text style={styles.message}>{unavailable ? props.message.slice('Conference unavailable. '.length) : props.message}</Text>
+      {!unavailable && props.onRetry ? <Button label="Try Again" variant="secondary" onPress={props.onRetry} style={styles.retry} /> : null}
     </View>
   );
 }

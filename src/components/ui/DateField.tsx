@@ -1,7 +1,7 @@
-import DateTimePicker, { DateTimePickerAndroid, type DateTimePickerEvent } from '@react-native-community/datetimepicker';
+import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { colors, radius, spacing, touchTarget, typography } from '../../theme/tokens';
 import { formatDateOnly, parseDateOnly, parseLocalDateTime, toDateOnly, toLocalDateTime } from '../../utils/dates';
@@ -62,6 +62,7 @@ export default function DateField({
 }: Props) {
   const [iosVisible, setIosVisible] = useState(false);
   const [draft, setDraft] = useState<Date>(new Date());
+  const { width } = useWindowDimensions();
 
   const current = toDate(value, mode);
   const min = parseDateOnly(minimumDate) ?? undefined;
@@ -69,15 +70,21 @@ export default function DateField({
   const shown = display(value, mode);
   const hint = placeholder ?? (mode === 'date' ? 'Select a date' : 'Select date and time');
 
+  // Native controls may visually clamp an invalid initial value without firing a change.
+  const bounded = (date: Date) => {
+    if (min && date < min) return min;
+    if (max && date > max) return max;
+    return date;
+  };
+
   const openAndroid = () => {
-    const start = current ?? new Date();
+    const start = bounded(current ?? new Date());
     DateTimePickerAndroid.open({
       value: start,
       mode: 'date',
       minimumDate: min,
       maximumDate: max,
-      onChange: (event: DateTimePickerEvent, picked?: Date) => {
-        if (event.type !== 'set' || !picked) return; // dismissed: keep the existing value
+      onValueChange: (_event, picked) => {
         if (mode === 'date') {
           onChange(toDateOnly(picked));
           return;
@@ -87,8 +94,7 @@ export default function DateField({
           value: new Date(picked.getFullYear(), picked.getMonth(), picked.getDate(), start.getHours(), start.getMinutes()),
           mode: 'time',
           is24Hour: false,
-          onChange: (timeEvent: DateTimePickerEvent, time?: Date) => {
-            if (timeEvent.type !== 'set' || !time) return;
+          onValueChange: (_event, time) => {
             onChange(toLocalDateTime(time));
           },
         });
@@ -97,11 +103,12 @@ export default function DateField({
   };
 
   const open = () => {
+    Keyboard.dismiss();
     if (Platform.OS === 'android') {
       openAndroid();
       return;
     }
-    setDraft(current ?? new Date());
+    setDraft(bounded(current ?? new Date()));
     setIosVisible(true);
   };
 
@@ -120,19 +127,23 @@ export default function DateField({
     <Text style={styles.helper}>{helper}</Text>
   ) : null;
 
-  // The web build is a development aid only; it has no native picker, so it validates typed input.
   if (Platform.OS === 'web') {
     return (
       <View style={styles.group}>
         {labelNode}
-        <TextInput
-          accessibilityLabel={label}
-          autoCapitalize="none"
-          onChangeText={onChange}
-          placeholder={mode === 'date' ? 'YYYY-MM-DD' : 'YYYY-MM-DD HH:MM'}
-          placeholderTextColor={colors.placeholder}
-          style={[styles.field, styles.webInput, !!error && styles.fieldError]}
-          value={value}
+        <input
+          aria-label={label}
+          aria-invalid={!!error}
+          type={mode === 'date' ? 'date' : 'datetime-local'}
+          value={value.replace(' ', 'T')}
+          min={minimumDate && mode === 'datetime' ? minimumDate + 'T00:00' : minimumDate}
+          max={maximumDate && mode === 'datetime' ? maximumDate + 'T23:59' : maximumDate}
+          onChange={(event) => onChange(event.currentTarget.value.replace('T', ' '))}
+          style={{
+            boxSizing: 'border-box', width: '100%', minWidth: 0, minHeight: touchTarget + 4,
+            padding: spacing.sm, fontSize: 16, borderRadius: radius.md, color: colors.text,
+            background: colors.surfaceMuted, border: '1px solid ' + (error ? colors.danger : colors.border),
+          }}
         />
         {footer}
       </View>
@@ -147,59 +158,53 @@ export default function DateField({
           accessibilityRole="button"
           accessibilityLabel={`${label}${required ? ', required' : ''}. ${shown || 'Not set'}`}
           accessibilityHint={mode === 'date' ? 'Opens the date picker' : 'Opens the date and time picker'}
-          onPress={open}
+          accessibilityState={{ expanded: iosVisible }}
+          onPress={iosVisible ? () => setIosVisible(false) : open}
           style={({ pressed }) => [styles.field, styles.pressable, !!error && styles.fieldError, pressed && styles.pressed]}
         >
-          <Text style={[styles.value, !shown && styles.placeholder]} numberOfLines={1}>
+          <Text style={[styles.value, !shown && styles.placeholder]}>
             {shown || hint}
           </Text>
           <SymbolView name={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }} size={20} tintColor={colors.primary} />
         </Pressable>
         {clearable && value ? (
-          <Pressable accessibilityRole="button" accessibilityLabel={`Clear ${label}`} hitSlop={6} onPress={() => onChange('')} style={styles.clear}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Clear ${label}`} hitSlop={6} onPress={() => { setIosVisible(false); onChange(''); }} style={styles.clear}>
             <SymbolView name={{ ios: 'xmark.circle.fill', android: 'cancel', web: 'cancel' }} size={20} tintColor={colors.textMuted} />
           </Pressable>
         ) : null}
       </View>
       {footer}
 
-      {Platform.OS === 'ios' ? (
-        <Modal animationType="fade" transparent visible={iosVisible} onRequestClose={() => setIosVisible(false)}>
-          <View style={styles.backdrop}>
-            <View style={styles.sheet} accessibilityViewIsModal>
-              <Text style={styles.sheetTitle}>{label}</Text>
-              <DateTimePicker
-                display={mode === 'date' ? 'inline' : 'spinner'}
-                maximumDate={max}
-                minimumDate={min}
-                mode={mode}
-                onChange={(_event: DateTimePickerEvent, picked?: Date) => {
-                  if (picked) setDraft(picked);
-                }}
-                // The app is light-only; without this the picker follows system dark mode and
-                // renders light text on the white sheet.
-                themeVariant="light"
-                accentColor={colors.primary}
-                value={draft}
-              />
-              <View style={styles.actions}>
-                <Pressable accessibilityRole="button" onPress={() => setIosVisible(false)} style={styles.action}>
-                  <Text style={styles.cancel}>Cancel</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    onChange(toValue(draft, mode));
-                    setIosVisible(false);
-                  }}
-                  style={styles.action}
-                >
-                  <Text style={styles.done}>Done</Text>
-                </Pressable>
-              </View>
-            </View>
+      {/* The parent form is already a modal. Keep the picker inside its scroll view. */}
+      {Platform.OS === 'ios' && iosVisible ? (
+        <View style={styles.picker}>
+          <DateTimePicker
+            accessibilityLabel={label}
+            display={mode === 'date' && width >= 375 ? 'inline' : 'spinner'}
+            maximumDate={max}
+            minimumDate={min}
+            mode={mode}
+            onValueChange={(_event, picked) => setDraft(picked)}
+            themeVariant="light"
+            accentColor={colors.primary}
+            value={bounded(draft)}
+          />
+          <View style={styles.actions}>
+            <Pressable accessibilityRole="button" onPress={() => setIosVisible(false)} style={styles.action}>
+              <Text style={styles.cancel}>Cancel</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                onChange(toValue(bounded(draft), mode));
+                setIosVisible(false);
+              }}
+              style={styles.action}
+            >
+              <Text style={styles.done}>Done</Text>
+            </Pressable>
           </View>
-        </Modal>
+        </View>
       ) : null}
     </View>
   );
@@ -219,7 +224,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
   },
   pressable: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-  webInput: { ...typography.body },
   fieldError: { borderColor: colors.danger },
   pressed: { opacity: 0.8 },
   value: { ...typography.body, flex: 1 },
@@ -227,10 +231,8 @@ const styles = StyleSheet.create({
   clear: { width: touchTarget, height: touchTarget, alignItems: 'center', justifyContent: 'center' },
   error: { ...typography.secondary, color: colors.danger, marginTop: spacing.xs },
   helper: { ...typography.secondary, marginTop: spacing.xs },
-  backdrop: { flex: 1, justifyContent: 'center', padding: spacing.lg, backgroundColor: 'rgba(16, 26, 48, 0.55)' },
-  sheet: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.lg, maxWidth: 420, width: '100%', alignSelf: 'center' },
-  sheetTitle: { ...typography.sectionTitle, marginBottom: spacing.sm },
-  actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm, marginTop: spacing.sm },
+  picker: { backgroundColor: colors.surface, marginTop: spacing.sm },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: spacing.sm },
   action: { minHeight: touchTarget, minWidth: 72, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md },
   cancel: { ...typography.button, color: colors.textMuted },
   done: { ...typography.button, color: colors.primaryText },

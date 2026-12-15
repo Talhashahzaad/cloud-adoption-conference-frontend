@@ -73,6 +73,7 @@ export default function PeopleDirectory({
       <Text accessibilityRole="header" style={styles.title}>
         {title}
       </Text>
+      {!showInitialLoading && !showBlockingError ? <>
       <Text style={styles.count}>
         {data.length} attendee{data.length === 1 ? '' : 's'}
       </Text>
@@ -97,6 +98,8 @@ export default function PeopleDirectory({
         ) : null}
       </View>
 
+      </> : null}
+      {error && data.length ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text> : null}
       {showInitialLoading ? (
         <StateView kind="loading" message="Loading attendees…" />
       ) : showBlockingError ? (

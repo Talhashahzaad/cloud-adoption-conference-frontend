@@ -68,7 +68,9 @@ const text = (value: unknown): string | undefined => (typeof value === 'string' 
 export function mapApiUser(apiUser: ApiUser, token: string, previous?: User | null): User {
   const registrations = Array.isArray(apiUser.registrations) ? apiUser.registrations : [];
   // The backend scopes attendee features to the approved registration.
-  const registration = registrations.find((item) => item.approval_status === 'approved') ?? registrations[0];
+  const registration = registrations.find((item) => item.approval_status === 'approved');
+  // An explicit empty list revokes the previous conference audience. Partial updates may omit it.
+  const priorConference = Array.isArray(apiUser.registrations) ? undefined : previous;
   const roleName = typeof apiUser.role === 'string' ? apiUser.role : apiUser.role?.name;
 
   return {
@@ -86,9 +88,9 @@ export function mapApiUser(apiUser: ApiUser, token: string, previous?: User | nu
     role: text(roleName) ?? previous?.role,
     token,
     status: apiUser.status,
-    conference_id: registration?.conference?.id ?? registration?.conference_id ?? previous?.conference_id,
-    conference_title: registration?.conference?.title ?? previous?.conference_title,
-    ticket_reference: registration?.ticket_reference ?? previous?.ticket_reference,
+    conference_id: registration?.conference?.id ?? registration?.conference_id ?? priorConference?.conference_id,
+    conference_title: registration?.conference?.title ?? priorConference?.conference_title,
+    ticket_reference: registration?.ticket_reference ?? priorConference?.ticket_reference,
     photo_url: apiUser.photo_url === undefined ? previous?.photo_url ?? null : apiUser.photo_url,
     photoVersion: previous?.photoVersion ?? 0,
   };
@@ -197,7 +199,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // A cached profile lets the right home screen open immediately, even offline.
         commitUser(restored);
         void validateSession(stored.token, epoch);
-        if (restored.id) void registerDeviceForUser(stored.token, restored.id);
         return;
       }
 
@@ -244,9 +245,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const userId = user?.id;
   useEffect(() => {
     if (!token || !userId) return;
-    return subscribeToFcmTokenRefresh((deviceToken) => {
-      void registerDeviceForUser(token, userId, deviceToken);
-    });
+    let revision = 0;
+    const register = (deviceToken?: string) => {
+      const current = ++revision;
+      void registerDeviceForUser(token, userId, () => current === revision && userRef.current?.token === token, deviceToken);
+    };
+    const unsubscribe = subscribeToFcmTokenRefresh(register);
+    // Reconcile the FCM token on both sign-in and cold session restore.
+    register();
+    return () => {
+      revision++;
+      unsubscribe();
+    };
   }, [token, userId]);
 
   const signIn = useCallback(
@@ -265,7 +275,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       lastValidatedRef.current = Date.now();
       setSessionEndReason(null);
       commitUser(next);
-      if (next.id) void registerDeviceForUser(newToken, next.id);
       return next;
     },
     [commitUser],
@@ -331,9 +340,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await api.removeProfilePhoto(token);
       } catch (error) {
         if (userRef.current?.token !== token) return;
-        // A lost response can follow a successful delete. Only a fresh /me may confirm it.
-        const refreshed = await validateSession(token, ++epochRef.current);
-        if (refreshed?.photo_url === null || userRef.current?.token !== token) return;
+        // A hidden photo during a Fileinfo outage also returns null. Only DELETE confirms success.
+        if (error instanceof ApiError && error.status === 503) throw error;
+        await validateSession(token, ++epochRef.current);
+        if (userRef.current?.token !== token) return;
         throw error;
       }
       const current = userRef.current;

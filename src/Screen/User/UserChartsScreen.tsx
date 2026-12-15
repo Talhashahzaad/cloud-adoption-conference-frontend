@@ -6,7 +6,8 @@ import AttendeeTabBar from '../../components/AttendeeTabBar';
 import StateView from '../../components/ui/StateView';
 import { useAuth } from '../../context/AuthContext';
 import { useApiData } from '../../hooks/useApiData';
-import { api, type Infographics } from '../../services/api';
+import { conferenceData, chartData } from '../../services/conferenceAccess';
+import { type Infographics } from '../../services/api';
 import { colors, elevation, layout, radius, spacing, typography } from '../../theme/tokens';
 
 const CHART_COLORS = ['#7C3AED', '#0B7285', '#C4232F', '#B54708', '#067647', '#8B55ED', '#1D4ED8', '#4B5568'];
@@ -51,8 +52,8 @@ export default function UserChartsScreen() {
   const token = user?.token;
 
   const { data, loading, refreshing, error, reload, refresh } = useApiData<Infographics | null>(
-    token ? async () => (await api.infographics(token)).data ?? null : null,
-    [token],
+    token ? () => conferenceData(token, user?.conference_id, () => chartData(token)) : null,
+    [token, user?.conference_id],
   );
 
   const cities: Bar[] = (data?.geographic_distribution ?? []).map((row) => ({ name: row.city || 'Unknown', total: Number(row.total) || 0 }));
@@ -75,11 +76,12 @@ export default function UserChartsScreen() {
           </Text>
           <Text style={styles.sub}>Conference attendance data</Text>
 
+          {error && data ? <StateView kind="error" message={error} onRetry={() => void reload()} /> : null}
           {loading && !data ? (
             <StateView kind="loading" message="Loading infographics…" />
           ) : error && !data ? (
             <StateView kind="error" message={error} onRetry={() => void reload()} />
-          ) : !data ? (
+          ) : error && !data?.total_attendees ? null : !data || data.total_attendees === 0 ? (
             <StateView kind="empty" title="No data yet" message="Attendance figures appear once attendees are approved." />
           ) : (
             <>

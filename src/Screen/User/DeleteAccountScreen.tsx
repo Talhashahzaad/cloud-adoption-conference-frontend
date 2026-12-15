@@ -51,7 +51,9 @@ export default function DeleteAccountScreen() {
       await completeAccountDeletion(token);
     } catch (error) {
       if (error instanceof ApiError) {
-        if (error.kind === 'validation') {
+        if (error.status === 503) {
+          setFormError('Account deletion is temporarily unavailable. Please try again later.');
+        } else if (error.kind === 'validation') {
           setPasswordError(error.fieldError('current_password') ?? error.message);
         } else if (error.kind === 'unauthorized') {
           // The token is no longer accepted. GET /me confirms that and ends the session cleanly.

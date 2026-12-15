@@ -8,7 +8,8 @@ import AttendeeTabBar from '../../components/AttendeeTabBar';
 import StateView from '../../components/ui/StateView';
 import { useAuth } from '../../context/AuthContext';
 import { useApiData } from '../../hooks/useApiData';
-import { api, type AgendaItem } from '../../services/api';
+import { conferenceData, agendaData } from '../../services/conferenceAccess';
+import { type AgendaItem } from '../../services/api';
 import { colors, elevation, layout, radius, spacing, touchTarget, typography } from '../../theme/tokens';
 import { compareDateOnly, formatDateOnly, todayDateOnly } from '../../utils/dates';
 import { initialsOf } from '../../utils/people';
@@ -65,8 +66,8 @@ export default function UserAgendaScreen() {
   const [chosenDay, setChosenDay] = useState<string | null>(null);
 
   const { data, loading, refreshing, error, reload, refresh } = useApiData<AgendaItem[]>(
-    token ? async () => (await api.myAgenda(token)).data ?? [] : null,
-    [token],
+    token ? () => conferenceData(token, user?.conference_id, () => agendaData(token)) : null,
+    [token, user?.conference_id],
   );
   const sessions = useMemo(() => data ?? [], [data]);
 
@@ -125,9 +126,10 @@ export default function UserAgendaScreen() {
           showsVerticalScrollIndicator={false}
           style={styles.flex}
         >
+          {error && data?.length ? <StateView kind="error" message={error} onRetry={() => void reload()} /> : null}
           {loading && !data ? (
             <StateView kind="loading" message="Loading agenda…" />
-          ) : error && !data ? (
+          ) : error && !data?.length ? (
             <StateView kind="error" message={error} onRetry={() => void reload()} />
           ) : sessions.length === 0 ? (
             <StateView kind="empty" title="No sessions yet" message="The agenda for this conference has not been published." />

@@ -13,7 +13,8 @@ import StateView from '../../components/ui/StateView';
 import { useAuth } from '../../context/AuthContext';
 import { useApiData } from '../../hooks/useApiData';
 import { useBookmarkToggle } from '../../hooks/useBookmarkToggle';
-import { api, type BookmarkItem } from '../../services/api';
+import { conferenceData, savedData } from '../../services/conferenceAccess';
+import { type BookmarkItem } from '../../services/api';
 import { colors, layout, radius, spacing, touchTarget, typography } from '../../theme/tokens';
 
 export default function UserSavedScreen() {
@@ -22,8 +23,8 @@ export default function UserSavedScreen() {
   const [selected, setSelected] = useState<{ item: BookmarkItem; index: number } | null>(null);
 
   const { data, loading, refreshing, error, reload, refresh, setData } = useApiData<BookmarkItem[]>(
-    token ? async () => (await api.bookmarks(token)).data ?? [] : null,
-    [token, user?.photoVersion],
+    token ? () => conferenceData(token, user?.conference_id, () => savedData(token)) : null,
+    [token, user?.conference_id, user?.photoVersion],
   );
   const bookmarks = data ?? [];
 
@@ -49,7 +50,7 @@ export default function UserSavedScreen() {
   );
   const { toggle, savingIds } = useBookmarkToggle(token, onSettled);
 
-  const detail: AttendeeDetail | null = selected
+  const detail: AttendeeDetail | null = selected && bookmarks.some(item => item.attendee.id === selected.item.attendee.id)
     ? {
         registrationId: selected.item.attendee.id,
         name: selected.item.attendee.name || 'Attendee',
@@ -73,10 +74,11 @@ export default function UserSavedScreen() {
           <Text accessibilityRole="header" style={styles.title}>
             Bookmarks
           </Text>
-          <Text style={styles.count}>
+          {data && (!error || bookmarks.length > 0) ? <Text style={styles.count}>
             {bookmarks.length} saved attendee{bookmarks.length === 1 ? '' : 's'}
-          </Text>
+          </Text> : null}
 
+          {error && bookmarks.length ? <StateView kind="error" message={error} onRetry={() => void reload()} /> : null}
           {loading && !bookmarks.length ? (
             <StateView kind="loading" message="Loading bookmarks…" />
           ) : error && !bookmarks.length ? (

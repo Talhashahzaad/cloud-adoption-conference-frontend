@@ -2,7 +2,7 @@ import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SymbolView } from 'expo-symbols';
-import type { ComponentProps } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -11,14 +11,17 @@ import Avatar from '../../components/ui/Avatar';
 import Banner from '../../components/ui/Banner';
 import { useAuth } from '../../context/AuthContext';
 import { useApiData } from '../../hooks/useApiData';
-import { api, type AgendaItem, type ConferenceInfo } from '../../services/api';
+import type { AgendaItem, ConferenceInfo } from '../../services/api';
+import { agendaData, chartData, conferenceDetails, accessFailure } from '../../services/conferenceAccess';
+import { ApiError } from '../../services/http';
+import StateView from '../../components/ui/StateView';
 import { colors, elevation, layout, radius, spacing, touchTarget, typography } from '../../theme/tokens';
 import { formatDateOnly } from '../../utils/dates';
 import { openExternalUrl, safeHttpUrl } from '../../utils/links';
 
 type SymbolName = ComponentProps<typeof SymbolView>['name'];
 
-type HomeData = { conference: ConferenceInfo | null; agenda: AgendaItem[]; totalAttendees: number | null; partial: boolean };
+type HomeData = { conference: ConferenceInfo | null; agenda: AgendaItem[] | null; totalAttendees: number | null; partial: string };
 
 function ExploreCard({ title, detail, symbol, onPress }: { title: string; detail: string; symbol: SymbolName; onPress: () => void }) {
   return (
@@ -55,24 +58,24 @@ export default function UserDashboardScreen() {
   const { user } = useAuth();
   const token = user?.token;
   const conferenceId = user?.conference_id;
+  const [logoReady, setLogoReady] = useState(false);
 
   const { data, loading, refreshing, error, refresh } = useApiData<HomeData>(
     token
       ? async () => {
-          // The three sections are independent: one failing must not blank the others.
-          const [conference, agenda, infographics] = await Promise.allSettled([
-            conferenceId ? api.conference(conferenceId, token) : Promise.resolve(null),
-            api.myAgenda(token),
-            api.infographics(token),
-          ]);
-          if (conference.status === 'rejected' && agenda.status === 'rejected' && infographics.status === 'rejected') {
-            throw agenda.reason;
+          const conference = await conferenceDetails(token, conferenceId);
+          const [agenda, charts] = await Promise.allSettled([agendaData(token), chartData(token)]);
+          const missing: string[] = [];
+          for (const [index, result] of [agenda, charts].entries()) {
+            if (result.status === 'fulfilled') continue;
+            if (result.reason instanceof ApiError && [401, 403, 404].includes(result.reason.status)) accessFailure(result.reason);
+            missing.push(index === 0 ? 'Agenda' : 'Infographics');
           }
           return {
-            conference: conference.status === 'fulfilled' ? conference.value?.data ?? null : null,
-            agenda: agenda.status === 'fulfilled' ? agenda.value.data ?? [] : [],
-            totalAttendees: infographics.status === 'fulfilled' ? infographics.value.data?.total_attendees ?? null : null,
-            partial: [conference, agenda, infographics].some((result) => result.status === 'rejected'),
+            conference,
+            agenda: agenda.status === 'fulfilled' ? agenda.value : null,
+            totalAttendees: charts.status === 'fulfilled' ? charts.value.total_attendees : null,
+            partial: missing.join(' and '),
           };
         }
       : null,
@@ -83,14 +86,14 @@ export default function UserDashboardScreen() {
   const agenda = data?.agenda ?? [];
   const conferenceTitle = conference?.title || user?.conference_title || 'My Conference';
   const conferenceDate = formatDateOnly(conference?.conference_date, { month: 'long', day: 'numeric', year: 'numeric' });
-  const venueLine = [conference?.venue_name, conference?.venue_city, conference?.venue_state].filter(Boolean).join(', ') || '—';
+  const venueLine = [conference?.venue_name, conference?.venue_city, conference?.venue_state].filter(Boolean).join(', ') || 'Venue to be confirmed';
   const mapUrl = safeHttpUrl(conference?.google_map_url);
   const sessionDays = new Set(agenda.map((item) => item.session_date)).size;
-  const pending = loading && !data;
+  const pending = (loading || refreshing) && !data;
   const placeholder = pending ? '…' : '—';
   const attendeeCount = data?.totalAttendees != null ? String(data.totalAttendees) : placeholder;
-  const sessionCount = data ? String(agenda.length) : placeholder;
-  const dayCount = data ? String(sessionDays) : placeholder;
+  const sessionCount = data?.agenda ? String(agenda.length) : placeholder;
+  const dayCount = data?.agenda ? String(sessionDays) : placeholder;
 
   return (
     <View style={styles.screen}>
@@ -101,6 +104,7 @@ export default function UserDashboardScreen() {
           refreshControl={<RefreshControl colors={[colors.primary]} onRefresh={() => void refresh()} refreshing={refreshing} tintColor={colors.primary} />}
           showsVerticalScrollIndicator={false}
         >
+          {pending ? <StateView kind="loading" message="Loading conference…" /> : null}
           <View style={styles.eventCard}>
             <View style={styles.eventTop}>
               <View style={styles.eventCopy}>
@@ -110,13 +114,17 @@ export default function UserDashboardScreen() {
                 </Text>
               </View>
               <View style={styles.logoBox}>
-                <Image accessibilityLabel="Conference logo" contentFit="contain" source={require('../../../assets/images/icon.png')} style={styles.logo} />
+                {!logoReady ? <Text style={styles.brand}>CAS</Text> : null}
+                <Image accessibilityLabel="Cloud Adoption Solutions" contentFit="contain"
+                  source={require('../../../assets/images/Logo White.png')} onLoad={() => setLogoReady(true)}
+                  onError={() => setLogoReady(false)} style={[styles.logo, { opacity: logoReady ? 1 : 0 }]} />
               </View>
             </View>
+            {conference ? <>
             <View style={styles.divider} />
             <View style={styles.detailLine}>
               <SymbolView name={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }} size={16} tintColor={colors.onPrimary} />
-              <Text style={styles.eventDetailText}>{conferenceDate}</Text>
+              <Text style={styles.eventDetailText}>{conferenceDate === '—' ? 'Date to be confirmed' : conferenceDate}</Text>
             </View>
             <View style={styles.detailLine}>
               <SymbolView name={{ ios: 'mappin.and.ellipse', android: 'location_on', web: 'location_on' }} size={16} tintColor={colors.onPrimary} />
@@ -129,10 +137,11 @@ export default function UserDashboardScreen() {
                 <SymbolView name={{ ios: 'arrow.up.right', android: 'open_in_new', web: 'open_in_new' }} size={14} tintColor={colors.onPrimary} />
               </Pressable>
             ) : null}
+            </> : null}
           </View>
-
-          {error ? <Banner tone="error" message={`${error} Pull down to try again.`} /> : null}
-          {data?.partial ? <Banner tone="warning" message="Some details could not be loaded. Pull down to refresh." /> : null}
+          {error ? <StateView kind="error" message={error} onRetry={() => void refresh()} /> : null}
+          {data ? <>
+          {data.partial ? <Banner tone="warning" message={`${data.partial} unavailable. Pull down to refresh.`} /> : null}
 
           <View style={styles.welcomeCard}>
             <Avatar name={user?.name} photoUrl={user?.photo_url} size={48} version={user?.photoVersion} />
@@ -150,7 +159,7 @@ export default function UserDashboardScreen() {
             Explore
           </Text>
           <ExploreCard
-            detail={data ? `${agenda.length} session${agenda.length === 1 ? '' : 's'} across ${sessionDays} day${sessionDays === 1 ? '' : 's'}` : 'Sessions and speakers'}
+            detail={data?.agenda?.length === 0 ? 'No sessions yet' : data?.agenda ? `${agenda.length} session${agenda.length === 1 ? '' : 's'} across ${sessionDays} day${sessionDays === 1 ? '' : 's'}` : 'Agenda unavailable'}
             onPress={() => router.replace('/agenda')}
             symbol={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }}
             title="Agenda"
@@ -170,9 +179,10 @@ export default function UserDashboardScreen() {
 
           <View style={styles.statsRow}>
             <Stat label="Attendees" value={attendeeCount} />
-            <Stat label="Sessions" value={sessionCount} />
-            <Stat label="Days" value={dayCount} />
+            <Stat label={sessionCount === '1' ? 'Session' : 'Sessions'} value={sessionCount} />
+            <Stat label={dayCount === '1' ? 'Day' : 'Days'} value={dayCount} />
           </View>
+          </> : null}
         </ScrollView>
         <AttendeeTabBar />
       </SafeAreaView>
@@ -197,7 +207,8 @@ const styles = StyleSheet.create({
   eventEyebrow: { color: '#E4D9FF', fontSize: 12, lineHeight: 16, fontWeight: '700', letterSpacing: 0.8 },
   eventTitle: { color: colors.onPrimary, fontSize: 22, lineHeight: 28, fontWeight: '800', marginTop: spacing.xs },
   logoBox: { width: 48, height: 48, borderRadius: radius.md, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
-  logo: { width: 34, height: 34 },
+  brand: { color: colors.primary, fontWeight: '800' },
+  logo: { position: 'absolute', width: 44, height: 44 },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(255,255,255,0.35)', marginVertical: spacing.md },
   detailLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xs + 2 },
   eventDetailText: { color: colors.onPrimary, fontSize: 14, lineHeight: 20, fontWeight: '600', flex: 1 },

@@ -1,4 +1,5 @@
-import { Alert, Pressable, StyleSheet, Text } from 'react-native';
+import { notify } from '../../utils/dialogs';
+import { Pressable, StyleSheet, Text } from 'react-native';
 
 import { colors, radius, touchTarget } from '../../theme/tokens';
 import { linkedInUrl, openExternalUrl } from '../../utils/links';
@@ -15,7 +16,7 @@ export default function LinkedInButton({ name, url }: Props) {
 
   const open = async () => {
     const opened = await openExternalUrl(target);
-    if (!opened) Alert.alert('Unable to open LinkedIn', 'This profile link could not be opened on your device.');
+    if (!opened) notify('Unable to open LinkedIn', 'This profile link could not be opened on your device.');
   };
 
   return (

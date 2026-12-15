@@ -115,7 +115,7 @@ export default function AdminPeopleScreen({ variant = 'admin' }: Props) {
       await registrationApi.updateApproval(token, review.entry.id, decision, remarks);
       const name = review.entry.user?.name || 'The attendee';
       setReview(null);
-      setNotice(decision === 'approved' ? `${name} was approved and can now sign in.` : `${name} was rejected and cannot sign in.`);
+      setNotice(decision === 'approved' ? `${name} was approved. Email verification is still required to sign in.` : `${name} was rejected and cannot sign in.`);
       // Re-read from the server so status, counts and remarks reflect what was stored.
       await refresh();
     } catch (e) {
@@ -136,6 +136,7 @@ export default function AdminPeopleScreen({ variant = 'admin' }: Props) {
         <ScreenHeader title="Watchlist" onBack={() => router.replace(homeRoute)} />
 
         <View style={styles.top}>
+          {data ? <>
           <Text style={styles.subtitle}>
             {entries.length} registration{entries.length === 1 ? '' : 's'}
           </Text>
@@ -158,6 +159,7 @@ export default function AdminPeopleScreen({ variant = 'admin' }: Props) {
               );
             })}
           </View>
+          </> : null}
           {notice ? <Banner tone="success" message={notice} /> : null}
           {error && data ? <Banner tone="error" message={`${error} Pull down to try again.`} /> : null}
         </View>

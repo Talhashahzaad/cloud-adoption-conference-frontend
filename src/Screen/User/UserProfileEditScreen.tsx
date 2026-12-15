@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
-import { ActionSheetIOS, Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActionSheetIOS, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import Avatar from '../../components/ui/Avatar';
@@ -10,10 +10,11 @@ import Button from '../../components/ui/Button';
 import ScreenHeader from '../../components/ui/ScreenHeader';
 import TextField from '../../components/ui/TextField';
 import { useAuth, type User } from '../../context/AuthContext';
+import { isPrivatePhotoUrl } from '../../config/env';
 import { api, ApiError, errorMessage, type ProfilePayload } from '../../services/api';
 import { discardPreparedPhoto, openAppSettings, pickProfilePhoto, type PickSource } from '../../services/photoPicker';
 import { colors, elevation, layout, radius, spacing, typography } from '../../theme/tokens';
-import { confirmAction } from '../../utils/dialogs';
+import { confirmAction, notify } from '../../utils/dialogs';
 import { PhotoPreparationError, type PreparedPhoto } from '../../utils/profileImage';
 import { mergeServerErrors, validateProfile, type Errors, type ProfileForm } from '../../utils/validation';
 
@@ -81,13 +82,9 @@ export default function UserProfileEditScreen() {
       const outcome = await pickProfilePhoto(source);
       if (outcome.status === 'cancelled') return;
       if (outcome.status === 'denied') {
-        Alert.alert(
-          'Camera access is off',
-          outcome.canAskAgain
-            ? 'Allow camera access to take a profile photo, or choose one from your library instead.'
-            : 'Camera access is turned off for this app. You can turn it on in Settings, or choose a photo from your library instead.',
-          outcome.canAskAgain ? [{ text: 'OK' }] : [{ text: 'Not Now', style: 'cancel' }, { text: 'Open Settings', onPress: openAppSettings }],
-        );
+        const message = 'Allow camera access in Settings or choose a photo from your library.';
+        if (outcome.canAskAgain) notify('Camera access is off', message, undefined, 'warning');
+        else confirmAction({ title: 'Camera access is off', message, confirmLabel: 'Open Settings', onConfirm: openAppSettings });
         return;
       }
       discardPreparedPhoto(photoRef.current?.file.uri);
@@ -115,16 +112,16 @@ export default function UserProfileEditScreen() {
       );
       return;
     }
-    Alert.alert('Profile Photo', undefined, [
-      { text: 'Take Photo', onPress: () => void choosePhoto('camera') },
-      { text: 'Choose from Library', onPress: () => void choosePhoto('library') },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
+    confirmAction({
+      title: 'Profile Photo', message: 'Choose a photo source.', confirmLabel: 'Take Photo',
+      onConfirm: () => void choosePhoto('camera'),
+      alternative: { label: 'Choose from Library', run: () => void choosePhoto('library') },
+    });
   };
 
   const save = async () => {
     const token = user?.token;
-    if (savingRef.current || !token) return;
+    if (savingRef.current || isPicking || !token) return;
 
     const clientErrors = validateProfile(form);
     setErrors(clientErrors);
@@ -155,13 +152,23 @@ export default function UserProfileEditScreen() {
         ? await api.updateProfileWithPhoto(token, payload, photo.file)
         : await api.updateProfile(token, payload);
       // The shared profile (and the photo shown around the app) changes only after the server confirms.
-      if (response.data) await applyServerUser(token, response.data, { photoChanged: photo !== null });
+      if (!response.success || !response.data || (photo && (!response.data.photo_url || !isPrivatePhotoUrl(response.data.photo_url)))) {
+        setFormError('Could not confirm your changes. Refresh your profile before retrying.');
+        return;
+      }
+      await applyServerUser(token, response.data, { photoChanged: photo !== null });
       discardPreparedPhoto(photo?.file.uri);
       photoRef.current = null;
       dirtyRef.current = false;
       router.back();
     } catch (error) {
-      // Input, including the selected photo, stays in place so the user can retry.
+      if (photo && error instanceof ApiError && error.status === 503) {
+        discardPreparedPhoto(photo.file.uri);
+        photoRef.current = null;
+        setPhoto(null);
+        setFormError('Photo upload temporarily unavailable. Changes were not saved. Tap Save Changes to save your text without the selected photo.');
+        return;
+      }
       if (error instanceof ApiError) {
         const serverErrors: FormErrors = mergeServerErrors(error.fieldErrors, FIELDS);
         const photoMessage = error.fieldError('photo');
@@ -219,7 +226,7 @@ export default function UserProfileEditScreen() {
                 {Platform.OS === 'web' ? null : (
                   <Button
                     label={photo || user?.photo_url ? 'Change Photo' : 'Add Photo'}
-                    loading={isPicking}
+                    disabled={isSaving} loading={isPicking}
                     onPress={openPhotoMenu}
                     style={styles.photoButton}
                     variant="secondary"
@@ -282,7 +289,8 @@ export default function UserProfileEditScreen() {
               <TextField error={errors.remarks} label="Remarks" multiline onChangeText={update('remarks')} value={form.remarks} />
             </View>
 
-            <Button label="Save Changes" loading={isSaving} onPress={() => void save()} />
+            {isSaving && photo ? <Text accessibilityLiveRegion="polite" style={styles.photoStatus}>Uploading photo and saving your profile…</Text> : null}
+            <Button label={isSaving && photo ? "Uploading photo…" : "Save Changes"} disabled={isPicking} loading={isSaving} onPress={() => void save()} />
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
@@ -291,6 +299,7 @@ export default function UserProfileEditScreen() {
 }
 
 const styles = StyleSheet.create({
+  photoStatus: { textAlign: 'center', marginVertical: 8 },
   screen: { flex: 1, backgroundColor: colors.background },
   flex: { flex: 1 },
   content: { padding: layout.screenPadding, paddingBottom: spacing.xxxl, width: '100%', maxWidth: layout.maxContentWidth, alignSelf: 'center' },

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { errorMessage } from '../services/http';
+import { ApiError, errorMessage } from '../services/http';
 
 type State<T> = { data: T | null; loading: boolean; refreshing: boolean; error: string };
 
@@ -13,6 +13,7 @@ type State<T> = { data: T | null; loading: boolean; refreshing: boolean; error: 
 export function useApiData<T>(loader: (() => Promise<T>) | null, deps: readonly unknown[]) {
   const [state, setState] = useState<State<T>>({ data: null, loading: loader !== null, refreshing: false, error: '' });
   const requestRef = useRef(0);
+  const pending = useRef(false);
   const mountedRef = useRef(true);
   const loaderRef = useRef(loader);
 
@@ -30,8 +31,10 @@ export function useApiData<T>(loader: (() => Promise<T>) | null, deps: readonly 
   }, []);
 
   const run = useCallback(async (mode: 'reset' | 'initial' | 'refresh') => {
+    if (!mountedRef.current || (pending.current && mode !== 'reset')) return;
     const current = loaderRef.current;
     const id = ++requestRef.current;
+    pending.current = !!current;
     if (!current) {
       setState({ data: null, loading: false, refreshing: false, error: '' });
       return;
@@ -39,7 +42,7 @@ export function useApiData<T>(loader: (() => Promise<T>) | null, deps: readonly 
     setState((previous) => {
       // 'reset': the query itself changed, so data from the previous query must not stay on screen.
       const data = mode === 'reset' ? null : previous.data;
-      return { data, loading: mode !== 'refresh' && data === null, refreshing: mode === 'refresh', error: '' };
+      return { data, loading: data === null, refreshing: mode === 'refresh' && data !== null, error: '' };
     });
     try {
       const data = await current();
@@ -47,7 +50,10 @@ export function useApiData<T>(loader: (() => Promise<T>) | null, deps: readonly 
       setState({ data, loading: false, refreshing: false, error: '' });
     } catch (error) {
       if (!mountedRef.current || id !== requestRef.current) return;
-      setState((previous) => ({ ...previous, loading: false, refreshing: false, error: errorMessage(error) }));
+      const restricted = error instanceof ApiError && ['unauthorized', 'forbidden', 'not_found'].includes(error.kind);
+      setState((previous) => ({ data: restricted ? null : previous.data, loading: false, refreshing: false, error: errorMessage(error) }));
+    } finally {
+      if (requestRef.current === id) pending.current = false;
     }
   }, []);
 

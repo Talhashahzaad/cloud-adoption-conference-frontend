@@ -245,6 +245,13 @@ describe('sign-in, sign-out and expiry', () => {
 });
 
 describe('mapApiUser', () => {
+  it('drops the previous notification audience for inactive or rejected registrations', () => {
+    const previous = mapApiUser({ ...apiUser, registrations: [{ conference_id: 7, approval_status: 'approved' }] }, 'fixture');
+    expect(mapApiUser({ id: 7 }, 'fixture', previous).conference_id).toBe(7);
+    expect(mapApiUser(apiUser, 'fixture', previous).conference_id).toBeUndefined();
+    expect(mapApiUser({ ...apiUser, registrations: [{ conference_id: 7, approval_status: 'rejected' }] }, 'fixture', previous).conference_id).toBeUndefined();
+  });
+
   it('uses the approved registration for conference details', () => {
     const user = mapApiUser(
       {
@@ -355,11 +362,20 @@ describe('attendee photo removal', () => {
     expect(auth.user?.photo_url).toBeNull();
   });
 
-  it('reconciles a lost delete response with a confirmed null from the current profile', async () => {
+  it('does not mistake a hidden photo for a successful delete during an outage', async () => {
+    await signedIn();
+    const error = new ApiError('Unavailable', { kind: 'server', status: 503 });
+    remove.mockRejectedValueOnce(error);
+    await act(async () => { await expect(auth.removePhoto('current')).rejects.toBe(error); });
+    expect(mockedMe).not.toHaveBeenCalled();
+    expect(auth.user?.photo_url).toBe(withPhoto.photo_url);
+  });
+
+  it('refreshes after a timeout without treating null as proof of deletion', async () => {
     await signedIn();
     remove.mockRejectedValueOnce(new Error('timeout'));
     mockedMe.mockResolvedValueOnce({ data: { ...apiUser, photo_url: null } });
-    await act(async () => { await auth.removePhoto('current'); });
+    await act(async () => { await expect(auth.removePhoto('current')).rejects.toThrow('timeout'); });
     expect(mockedMe).toHaveBeenCalledWith('current', { silent: true });
     expect(auth.user?.photo_url).toBeNull();
     expect(Image.clearMemoryCache).toHaveBeenCalledTimes(1);

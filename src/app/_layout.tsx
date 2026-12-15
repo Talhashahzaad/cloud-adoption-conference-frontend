@@ -1,3 +1,6 @@
+import FeedbackHost from '../components/ui/FeedbackHost';
+import StateView from '../components/ui/StateView';
+import type { ErrorBoundaryProps } from 'expo-router';
 import { useEffect } from 'react';
 import { Stack } from 'expo-router';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
@@ -21,10 +24,14 @@ Notifications.setNotificationHandler({
 
 /** Shows FCM messages that arrive while the app is open. Payloads are never logged. */
 function NotificationHandler() {
+  const { user } = useAuth();
+  const conferenceId = roleKey(user?.role) === 'user' ? user?.conference_id : undefined;
   useEffect(() => {
     if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
 
+    if (!conferenceId) return;
     return onMessage(getMessaging(), async (remoteMessage) => {
+      if (remoteMessage.data?.conference_id !== String(conferenceId)) return;
       await Notifications.scheduleNotificationAsync({
         content: {
           title: remoteMessage.notification?.title || 'New Notification',
@@ -34,7 +41,7 @@ function NotificationHandler() {
         trigger: null,
       });
     });
-  }, []);
+  }, [conferenceId]);
 
   return null;
 }
@@ -121,11 +128,20 @@ function RootNavigator() {
   );
 }
 
+export function ErrorBoundary({ retry }: ErrorBoundaryProps) {
+  return (
+    <View style={{ flex: 1, justifyContent: 'center', backgroundColor: '#fff' }}>
+      <StateView kind="error" message="This screen could not open. Try loading it again." onRetry={() => void retry()} />
+    </View>
+  );
+}
+
 export default function RootLayout() {
   return (
     <AuthProvider>
       <NotificationHandler />
       <RootNavigator />
+      <FeedbackHost />
     </AuthProvider>
   );
 }

@@ -19,7 +19,8 @@ export function toDateOnly(date: Date): string {
 
 /** Parses YYYY-MM-DD into a local Date at midnight. Returns null for anything else, including impossible dates. */
 export function parseDateOnly(value: string | null | undefined): Date | null {
-  const match = DATE_ONLY.exec((value ?? '').trim());
+  if (typeof value !== 'string') return null;
+  const match = DATE_ONLY.exec(value.trim());
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
@@ -67,5 +68,6 @@ export function parseLocalDateTime(value: string | null | undefined): Date | nul
   const minutes = Number(match[3]);
   if (!day || hours > 23 || minutes > 59) return null;
   day.setHours(hours, minutes, 0, 0);
-  return day;
+  // Reject nonexistent local times during the spring daylight-saving transition.
+  return day.getHours() === hours && day.getMinutes() === minutes ? day : null;
 }

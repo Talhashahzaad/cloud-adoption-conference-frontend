@@ -2,7 +2,8 @@ import * as theme from '../../theme/tokens';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SymbolView } from 'expo-symbols';
-import { Alert, ScrollView, Pressable, StyleSheet, Text, View } from 'react-native';
+import { notify } from '../../utils/dialogs';
+import { ScrollView, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import ExportDataLoader, { ExportDataConfirmation } from '../../components/ExportDataLoader';
 import SuperAdminTabBar from '../../components/SuperAdminTabBar';
@@ -23,7 +24,7 @@ export default function SuperAdminToolsScreen() {
   const pressTool = (title: string) => {
     if (title === 'Export Data') { confirmExport(); return; }
     if (title === 'Send Notifications') { router.push('/superadmin-notifications'); return; }
-    Alert.alert(title, 'This tool will be available soon.');
+    notify(title, 'This tool will be available soon.');
   };
 
   return <View style={styles.screen}><StatusBar style="dark" /><SafeAreaView style={styles.safeArea}>

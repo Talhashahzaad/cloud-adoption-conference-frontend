@@ -2,7 +2,8 @@ import * as theme from '../../theme/tokens';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SymbolView } from 'expo-symbols';
-import { useMemo, useState } from 'react';
+import { errorMessage } from '../../services/http';
+import { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -111,7 +112,11 @@ export default function AdminNotificationsScreen({ variant = 'admin' }: Props) {
   const conferences = useMemo(() => conferenceList.data ?? [], [conferenceList.data]);
 
   const notificationList = useApiData<NotificationItem[]>(
-    token ? async () => (await notificationApi.list(token, filterConferenceId)).data ?? [] : null,
+    token ? async () => {
+      const { data } = await notificationApi.list(token, filterConferenceId);
+      if (!Array.isArray(data) || data.some(item => !item?.id)) throw new Error('Invalid notification response');
+      return data;
+    } : null,
     [token, filterConferenceId],
   );
   const items = notificationList.data ?? [];
@@ -150,8 +155,9 @@ export default function AdminNotificationsScreen({ variant = 'admin' }: Props) {
     setModalOpen(false);
   };
 
+  const submitting = useRef(false);
   const submit = async () => {
-    if (!token) return;
+    if (!token || submitting.current) return;
     const title = form.title.trim();
     const message = form.message.trim();
     if (!form.conference_id) return setFormError('Choose a conference.');
@@ -164,6 +170,7 @@ export default function AdminNotificationsScreen({ variant = 'admin' }: Props) {
 
     const payload: NotificationPayload = { conference_id: form.conference_id, title, message, scheduled_at: scheduled };
 
+    submitting.current = true;
     setSaving(true);
     setFormError('');
     try {
@@ -173,19 +180,21 @@ export default function AdminNotificationsScreen({ variant = 'admin' }: Props) {
         await notificationApi.create(token, payload);
       }
       setModalOpen(false);
+      notify('Notification saved', scheduled ? 'The notification was scheduled.' : 'Your draft was saved.', undefined, 'success');
       await reloadNotifications();
     } catch (e) {
-      setFormError(e instanceof Error ? e.message : 'Unable to save notification.');
+      setFormError(errorMessage(e, 'Unable to save notification.'));
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
   };
 
   const sendNow = (item: NotificationItem) => {
-    if (!token) return;
+    if (!token || busyId !== null) return;
     confirmAction(
       'Send notification?',
-      `"${item.title}" will be pushed to every approved attendee of ${conferenceTitle(item.conference?.id, item.conference?.title)}. This cannot be undone.`,
+      `"${item.title}" will be queued for eligible attendees of ${conferenceTitle(item.conference?.id, item.conference?.title)}. This cannot be undone.`,
       'Send',
       false,
       async () => {
@@ -195,7 +204,7 @@ export default function AdminNotificationsScreen({ variant = 'admin' }: Props) {
           notify('Queued', 'The notification has been queued for delivery.');
           await reloadNotifications();
         } catch (e) {
-          notify('Send failed', e instanceof Error ? e.message : 'Unable to send notification.');
+          notify('Send failed', errorMessage(e, 'Unable to send notification.'));
         } finally {
           setBusyId(null);
         }
@@ -204,14 +213,14 @@ export default function AdminNotificationsScreen({ variant = 'admin' }: Props) {
   };
 
   const remove = (item: NotificationItem) => {
-    if (!token) return;
+    if (!token || busyId !== null) return;
     confirmAction('Delete notification?', `"${item.title}" will be permanently removed.`, 'Delete', true, async () => {
       setBusyId(item.id);
       try {
         await notificationApi.remove(token, item.id);
         notificationList.setData((current) => (current ? current.filter((n) => n.id !== item.id) : current));
       } catch (e) {
-        notify('Delete failed', e instanceof Error ? e.message : 'Unable to delete notification.');
+        notify('Delete failed', errorMessage(e, 'Unable to delete notification.'));
       } finally {
         setBusyId(null);
       }
@@ -237,7 +246,7 @@ export default function AdminNotificationsScreen({ variant = 'admin' }: Props) {
         <ScrollView
           contentContainerStyle={styles.content}
           showsVerticalScrollIndicator={false}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void reloadNotifications()} />}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { void conferenceList.refresh(); void reloadNotifications(); }} />}
         >
           <Text style={styles.title}>Push Notifications</Text>
           <Text style={styles.subtitle}>Messages go to approved attendees of the selected conference.</Text>
@@ -253,11 +262,12 @@ export default function AdminNotificationsScreen({ variant = 'admin' }: Props) {
             ))}
           </ScrollView>
 
+          {conferenceList.error ? <Text accessibilityRole="alert" style={styles.error}>Conference choices unavailable. Pull down to refresh.</Text> : null}
           {listError ? <Text style={styles.error}>{listError}</Text> : null}
 
           {loading ? (
             <View style={styles.loader}><ActivityIndicator color={theme.colors.primary} /></View>
-          ) : items.length === 0 ? (
+          ) : listError && !items.length ? null : items.length === 0 ? (
             <View style={styles.empty}>
               <SymbolView name={{ ios: 'bell.slash', android: 'notifications_off', web: 'notifications_off' }} size={28} tintColor="#9AA5B8" />
               <Text style={styles.emptyText}>No notifications yet.</Text>
@@ -286,16 +296,16 @@ export default function AdminNotificationsScreen({ variant = 'admin' }: Props) {
                   </Text>
                   <View style={styles.actions}>
                     {status !== 'sent' && (
-                      <Pressable disabled={busy} onPress={() => sendNow(item)} style={[styles.actionPrimary, busy && styles.disabled]}>
+                      <Pressable disabled={busyId !== null} onPress={() => sendNow(item)} style={[styles.actionPrimary, busy && styles.disabled]}>
                         {busy ? <ActivityIndicator size="small" color={theme.colors.surface} /> : <Text style={styles.actionPrimaryText}>Send now</Text>}
                       </Pressable>
                     )}
                     {status !== 'sent' && (
-                      <Pressable disabled={busy} onPress={() => openEdit(item)} style={[styles.actionSecondary, busy && styles.disabled]}>
+                      <Pressable disabled={busyId !== null} onPress={() => openEdit(item)} style={[styles.actionSecondary, busy && styles.disabled]}>
                         <Text style={styles.actionSecondaryText}>Edit</Text>
                       </Pressable>
                     )}
-                    <Pressable disabled={busy} onPress={() => remove(item)} style={[styles.actionDanger, busy && styles.disabled]}>
+                    <Pressable disabled={busyId !== null} onPress={() => remove(item)} style={[styles.actionDanger, busy && styles.disabled]}>
                       <Text style={styles.actionDangerText}>Delete</Text>
                     </Pressable>
                   </View>
@@ -309,7 +319,7 @@ export default function AdminNotificationsScreen({ variant = 'admin' }: Props) {
 
       <Modal visible={modalOpen} transparent animationType="fade" onRequestClose={closeModal}>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalOverlay}>
-          <View style={styles.modal}>
+          <ScrollView style={styles.modal} contentContainerStyle={styles.modalContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
             <Text style={styles.modalTitle}>{editing ? 'Edit Notification' : 'New Notification'}</Text>
 
             <Text style={styles.label}>CONFERENCE</Text>
@@ -322,10 +332,10 @@ export default function AdminNotificationsScreen({ variant = 'admin' }: Props) {
             </ScrollView>
 
             <Text style={styles.label}>TITLE</Text>
-            <TextInput value={form.title} onChangeText={(v) => update('title', v)} maxLength={255} placeholder="e.g. Keynote starts in 15 minutes" placeholderTextColor="#9AA5B8" style={styles.input} />
+            <TextInput accessibilityLabel="Notification title" value={form.title} onChangeText={(v) => update('title', v)} maxLength={255} placeholder="e.g. Keynote starts in 15 minutes" placeholderTextColor="#9AA5B8" style={styles.input} />
 
             <Text style={styles.label}>MESSAGE</Text>
-            <TextInput value={form.message} onChangeText={(v) => update('message', v)} multiline placeholder="What attendees will see in the push." placeholderTextColor="#9AA5B8" style={[styles.input, styles.textarea]} />
+            <TextInput accessibilityLabel="Notification message" value={form.message} onChangeText={(v) => update('message', v)} multiline placeholder="What attendees will see in the push." placeholderTextColor="#9AA5B8" style={[styles.input, styles.textarea]} />
 
             <DateField
               clearable
@@ -345,7 +355,7 @@ export default function AdminNotificationsScreen({ variant = 'admin' }: Props) {
                 {saving ? <ActivityIndicator size="small" color={theme.colors.surface} /> : <Text style={styles.actionPrimaryText}>{editing ? 'Save changes' : 'Create'}</Text>}
               </Pressable>
             </View>
-          </View>
+          </ScrollView>
         </KeyboardAvoidingView>
       </Modal>
     </View>
@@ -381,19 +391,20 @@ const styles = StyleSheet.create({
   cardTitle: { marginTop: 6, fontSize: theme.typography.caption.fontSize, fontWeight: '800', color: theme.colors.text },
   cardMessage: { marginTop: 3, fontSize: theme.typography.caption.fontSize, lineHeight: 15, color: theme.colors.text },
   cardMeta: { marginTop: 6, fontSize: theme.typography.caption.fontSize, color: theme.colors.textMuted },
-  actions: { marginTop: 10, flexDirection: 'row', gap: 6 },
-  actionPrimary: { minWidth: 76, height: 28, paddingHorizontal: theme.spacing.md, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.primary },
+  actions: { flexWrap: 'wrap', marginTop: 10, flexDirection: 'row', gap: 6 },
+  actionPrimary: { minWidth: 76, minHeight: theme.touchTarget, paddingHorizontal: theme.spacing.md, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.primary },
   actionPrimaryText: { color: theme.colors.surface, fontSize: theme.typography.caption.fontSize, fontWeight: '800' },
-  actionSecondary: { height: 28, paddingHorizontal: theme.spacing.md, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.primarySoft },
+  actionSecondary: { minHeight: theme.touchTarget, paddingHorizontal: theme.spacing.md, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.primarySoft },
   actionSecondaryText: { color: theme.colors.primary, fontSize: theme.typography.caption.fontSize, fontWeight: '800' },
-  actionDanger: { height: 28, paddingHorizontal: theme.spacing.md, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.dangerSoft },
+  actionDanger: { minHeight: theme.touchTarget, paddingHorizontal: theme.spacing.md, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.dangerSoft },
   actionDangerText: { color: '#E52F3F', fontSize: theme.typography.caption.fontSize, fontWeight: '800' },
   disabled: { opacity: 0.5 },
   modalOverlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 18, backgroundColor: 'rgba(0,0,0,.48)' },
-  modal: { width: '100%', maxWidth: 360, padding: 15, borderRadius: theme.radius.lg, backgroundColor: theme.colors.surface, shadowColor: theme.colors.adminBar, shadowOpacity: 0.2, shadowRadius: 10, elevation: 8 },
+  modalContent: { padding: theme.spacing.lg },
+  modal: { maxHeight: '90%', flexGrow: 0, width: '100%', maxWidth: 420, borderRadius: theme.radius.lg, backgroundColor: theme.colors.surface, shadowColor: theme.colors.adminBar, shadowOpacity: 0.2, shadowRadius: 10, elevation: 8 },
   modalTitle: { color: '#172238', fontSize: theme.typography.secondary.fontSize, fontWeight: '800' },
   label: { marginTop: theme.spacing.md, marginBottom: 5, color: '#66758D', fontSize: theme.typography.caption.fontSize, fontWeight: '800' },
   input: { minHeight: theme.touchTarget, paddingHorizontal: 10, paddingVertical: theme.spacing.sm, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: '#FAFBFD', fontSize: theme.typography.secondary.fontSize, color: theme.colors.text },
   textarea: { minHeight: 84, textAlignVertical: 'top' },
-  modalActions: { marginTop: theme.spacing.lg, flexDirection: 'row', justifyContent: 'flex-end', gap: theme.spacing.sm },
+  modalActions: { flexWrap: 'wrap', marginTop: theme.spacing.lg, flexDirection: 'row', justifyContent: 'flex-end', gap: theme.spacing.sm },
 });
